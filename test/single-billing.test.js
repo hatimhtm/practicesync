@@ -9,7 +9,7 @@
 
 const path = require('path');
 const { planAppointments } = require(path.join(__dirname, '..', 'src', 'main', 'automation'));
-const { DEMO_PROVIDERS, DEMO_MAIN_DOCTORS } = require(path.join(__dirname, '..', 'src', 'main', 'model'));
+const { DEMO_PROVIDERS, DEMO_MAIN_DOCTORS, mainCodeFor, therapyOf } = require(path.join(__dirname, '..', 'src', 'main', 'model'));
 const { shareOut, cancelledStillBooked } = require(path.join(__dirname, '..', 'src', 'main', 'sync'));
 
 let pass = 0; const fails = [];
@@ -43,6 +43,18 @@ check('every therapist on the roster: Caryn, and nothing else about the visit ch
   const a = plan(p.name, '12/17/2026', ALWAYS), b = plan(p.name, '12/17/2026', null);
   return a.mainDoctor === 'Caryn McAllister' && JSON.stringify({ ...a, mainDoctor: '' }) === JSON.stringify({ ...b, mainDoctor: '' });
 }));
+
+console.log('# main doctor switched to Caryn by hand, on Doctors & Codes');
+const moved = DEMO_PROVIDERS.map((p) => ({ ...p, mainDoctor: 'Caryn McAllister' }));
+const planWith = (roster, mains, rule) => (p) => planAppointments([{ patientName: 'Jane Fakename', doctorName: p.name, date: '12/17/2026', type: 'Follow-Up Visit' }], roster, mains, [], CL, rule)[0];
+const same = (a, b) => a.mainDoctor === 'Caryn McAllister' && JSON.stringify({ ...a, mainDoctor: '' }) === JSON.stringify({ ...b, mainDoctor: '' });
+const asWas = planWith(DEMO_PROVIDERS, DEMO_MAIN_DOCTORS, null);
+check('unchanged roster: every therapist has the same code as before', DEMO_PROVIDERS.every((p) => therapyOf(p, DEMO_MAIN_DOCTORS).code === mainCodeFor(p.mainDoctor, DEMO_MAIN_DOCTORS)));
+check('everyone switched: codes, modifiers and discipline as they were', DEMO_PROVIDERS.every((p) => same(planWith(moved, DEMO_MAIN_DOCTORS, ALWAYS)(p), asWas(p))));
+check('…with the one-provider rule off too', DEMO_PROVIDERS.every((p) => same(planWith(moved, DEMO_MAIN_DOCTORS, null)(p), asWas(p))));
+check('…and with Heather and Karine removed as main doctors', DEMO_PROVIDERS.every((p) => same(planWith(moved, [DEMO_MAIN_DOCTORS[0]], ALWAYS)(p), asWas(p))));
+check('a new OT added under Caryn is OT', therapyOf({ name: 'New Person', discipline: 'OT', mainDoctor: 'Caryn McAllister' }, DEMO_MAIN_DOCTORS).code === 'GO');
+check('a code the office made up is left alone', therapyOf({ name: 'New Person', discipline: 'OT', mainDoctor: 'X Y' }, [{ name: 'X Y', code: 'ZZ' }]).code === 'ZZ');
 
 console.log('# never booked twice');
 const caryn = (title) => ({ title, clinician: 'Caryn McAllister' });

@@ -13,7 +13,7 @@
  * walkthrough of the test patient.
  */
 
-const { normalizeName, isNonPatient, matchProvider, mainCodeFor } = require('./model');
+const { normalizeName, isNonPatient, matchProvider, therapyOf } = require('./model');
 
 /* --------------------------------- dates --------------------------------- */
 
@@ -724,7 +724,7 @@ async function runChartReview({ pages: tabs, page, readSchedule, providers = [],
     const k = patientKey(v.patientName);
     if (only && !only.includes(k)) continue;
     const { provider } = matchProvider(v.doctorName, providers);
-    const discipline = provider ? (DISC[mainCodeFor(provider.mainDoctor, mainDoctors)] || parseDisciplines(provider.discipline)[0] || '') : '';
+    const discipline = provider ? (DISC[therapyOf(provider, mainDoctors).code] || parseDisciplines(provider.discipline)[0] || '') : '';
     const c = clients.get(k) || { patientKey: k, patientName: v.patientName, href: '', visits: [] };
     c.visits.push({ date: toDay(v.date), discipline });
     if (!c.href && v.href) c.href = v.href;

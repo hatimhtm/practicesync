@@ -1,6 +1,6 @@
 'use strict';
 
-const { matchProvider, mainCodeFor, billingProviderFor, isSelfPay, isSelfPayClient, clientFor, parseCodeBank, patientCodesFor, formatServices, cancellationOf } = require('./model');
+const { matchProvider, therapyOf, billingProviderFor, isSelfPay, isSelfPayClient, clientFor, parseCodeBank, patientCodesFor, formatServices, cancellationOf } = require('./model');
 const liveEngine = require('./liveEngine');
 
 /** Trim + drop blanks + drop case-insensitive duplicates, keeping first seen. */
@@ -82,7 +82,8 @@ function planAppointments(visits, providers, mainDoctors = [], selfPayClients = 
       };
     }
     const { provider, confidence, reason } = matchProvider(v.doctorName, providers);
-    const mainCode = provider ? mainCodeFor(provider.mainDoctor, mainDoctors) : '';
+    const therapy = provider ? therapyOf(provider, mainDoctors) : { code: '', doctor: null };
+    const mainCode = therapy.code;
     // The therapist's standard lines = code + units + modifiers (the big doctor's
     // 2-letter code first, then any per-code modifier like 59).
     const standard = provider ? (provider.codes || []).map((c) => ({
@@ -162,10 +163,10 @@ function planAppointments(visits, providers, mainDoctors = [], selfPayClients = 
       codeSource,
       warnings,
       matched: Boolean(provider),
-      // Booked under this provider; rosterDoctor is the therapist's own main doctor,
-      // which still decides the discipline and its GP/GO/GN.
+      // Booked under this provider; rosterDoctor is the main doctor for their therapy,
+      // where their visits were booked before everyone moved to one provider.
       mainDoctor: provider ? billingProviderFor(v.date, provider.mainDoctor, singleBilling) : null,
-      rosterDoctor: provider ? provider.mainDoctor : null,
+      rosterDoctor: therapy.doctor,
       mainCode,
       codes: provider ? provider.codes : [],
       // Self-pay lines are preset in SimplePractice, so we never impose CPT services.

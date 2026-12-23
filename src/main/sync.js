@@ -23,7 +23,7 @@ const login = require('./login');
 const book = require('./book');
 const { extractVisits } = require('./extract');
 const { planAppointments } = require('./automation');
-const { isNonPatient, sameName, payerStatusFor, normalizeName, singleBillingOn } = require('./model');
+const { isNonPatient, sameName, payerStatusFor, normalizeName, singleBillingOn, DEMO_MAIN_DOCTORS } = require('./model');
 const { encounterState } = require('./notesFollowUp');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -525,8 +525,10 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       }
       // Only a column headed by one of the billing providers counts as "whose column"
       // (a Week view's columns are headed by dates, not people).
-      const shared = singleBillingOn(date, singleBilling);
-      const isBilling = (c) => (mainDoctors || []).some((m) => book.namesPerson(c, m.name || m)) || (shared && book.namesPerson(c, singleBilling.provider));
+      // Shared column: the one-provider rule, or therapists moved to another main doctor.
+      const moved = [...byDate[date], ...(cancelledByDate[date] || [])].some((a) => a.rosterDoctor && a.rosterDoctor !== a.mainDoctor);
+      const shared = moved || singleBillingOn(date, singleBilling);
+      const isBilling = (c) => (mainDoctors || []).some((m) => book.namesPerson(c, m.name || m)) || (shared && [...DEMO_MAIN_DOCTORS.map((m) => m.name), singleBilling && singleBilling.provider].some((n) => n && book.namesPerson(c, n)));
       const existingClients = day.titles.map((t) => ({ title: t.title, clinician: isBilling(t.clinician) ? t.clinician : '' }));
       const ledgerToday = (key) => ledger.has(key) && !existingClients.length;
       say(onStep, `SimplePractice already has ${existingClients.length} appointment${existingClients.length === 1 ? '' : 's'} on ${date} — checking each visit against them.`);

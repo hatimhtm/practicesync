@@ -370,6 +370,34 @@ function mainCodeFor(mainDoctorName, mainDoctors) {
   return hit ? hit.code : '';
 }
 
+/** The therapy a discipline clearly names, as its billing code: OT/COTA/SOT → GO,
+ *  SLP/SLPA/ST → GN, PT/PTA/DPT → GP. '' when it doesn't say (LMT, Nurse, CPT…). */
+function codeForDiscipline(discipline) {
+  const words = String(discipline || '').toUpperCase().split(/[^A-Z]+/);
+  if (words.some((w) => /^(OT|OTR|COTA|SOT)$/.test(w))) return 'GO';
+  if (words.some((w) => /^(SLP|SLPA|ST)$/.test(w))) return 'GN';
+  if (words.some((w) => /^(PT|PTA|DPT)$/.test(w))) return 'GP';
+  return '';
+}
+
+/**
+ * A therapist's therapy, and the main doctor that goes with it, whoever they are
+ * set to bill under: an OT moved to Caryn is still OT (GO), and visits booked
+ * before the move are still on Heather's column. From their discipline; when that
+ * doesn't say, from the practice's own roster sheet; else from their main doctor.
+ * Returns { code: 'GP'|'GO'|'GN'|…, doctor }.
+ */
+function therapyOf(provider, mainDoctors) {
+  const set = mainCodeFor(provider.mainDoctor, mainDoctors);
+  const asIs = { code: set, doctor: provider.mainDoctor };
+  if (!MAIN_CODES.includes(set)) return asIs; // no code, or one the office made up: theirs wins
+  const onSheet = DEMO_PROVIDERS.find((p) => sameName(p.name, provider.name));
+  const code = codeForDiscipline(provider.discipline) || (onSheet && mainCodeFor(onSheet.mainDoctor, DEMO_MAIN_DOCTORS)) || set;
+  if (code === set) return asIs;
+  const home = [...(mainDoctors || []).map(makeMainDoctor), ...DEMO_MAIN_DOCTORS].find((m) => m.code === code);
+  return { code, doctor: home ? home.name : provider.mainDoctor };
+}
+
 /**
  * Who a visit is booked under in SimplePractice. `rule` = { enabled, provider,
  * from: '' | 'YYYY-MM-DD' }: everyone is booked under one provider — always, or from that day on.
@@ -650,6 +678,7 @@ module.exports = {
   parseCodes,
   formatCodes,
   mainCodeFor,
+  therapyOf,
   billingProviderFor,
   singleBillingOn,
   MAIN_CODES,
