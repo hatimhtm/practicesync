@@ -188,7 +188,11 @@ function cancelledStillBooked(pool, cancelled, shared = false) {
 function shareOut(pool, group, keyOf = () => '', ledger = new Set(), { past = false } = {}) {
   const out = new Map();
   const tagOf = (appt) => { const d = String(appt.discipline || '').toLowerCase(); return !appt.selfPay && /^(pt|ot|slp)$/.test(d) ? d : ''; };
-  const tagsIn = (e) => (entryTitle(e).match(/\b(pt|ot|slp)\b/gi) || []).map((t) => t.toLowerCase());
+  // The title's tag, or the therapy read from the appointment itself (entry.therapy).
+  const tagsIn = (e) => [...(entryTitle(e).match(/\b(pt|ot|slp)\b/gi) || []).map((t) => t.toLowerCase()), ...(e && e.therapy ? [e.therapy] : [])];
+  // Two visits that would be booked exactly alike: which one is there can't matter.
+  const booking = (a) => (a.selfPay && a.privateDefinite ? `private|${a.privateService || a.therapistService || ''}`
+    : JSON.stringify([!!a.selfPay, a.discipline || '', a.privateService || a.therapistService || '', a.services || [], a.insuranceServices || []]));
   const take = (e) => pool.splice(pool.indexOf(e), 1);
   const clients = [];
   for (const a of group) {
@@ -209,19 +213,24 @@ function shareOut(pool, group, keyOf = () => '', ledger = new Set(), { past = fa
       if (e && past) { take(e); out.set(a, 'already'); }
       else if (e) out.set(a, { hold: `“${entryTitle(e)}” is already on ${entryClinician(e)}'s column that day, booked before the change to ${a.mainDoctor}. It wasn't booked again. Move that appointment to ${a.mainDoctor} in SimplePractice.` });
     }
+    // An appointment read as private pay is one of the private visits.
+    for (const a of visits.filter((x) => !out.has(x) && x.selfPay)) {
+      const e = here().find((x) => tagsIn(x).includes('private'));
+      if (e) { take(e); out.set(a, 'already'); }
+    }
     // 3) Untagged titles: fine when there's one for every visit left, or when it can
     //    only be one kind of visit; else the booking record says whose they are.
     const left = visits.filter((x) => !out.has(x));
     const plain = here().filter((e) => !tagsIn(e).length);
     if (left.length && plain.length) {
-      const kinds = new Set(left.map((a) => `${a.discipline || ''}|${normalizeName(a.therapist || a.doctorName || '')}`));
+      const kinds = new Set(left.map(booking));
       const recorded = left.filter((a) => ledger.has(keyOf(a)));
       const theirs = plain.length >= left.length ? left
-        : kinds.size === 1 ? left.slice(0, plain.length)
-        : recorded.length === plain.length ? recorded : null;
+        : recorded.length === plain.length ? recorded
+        : kinds.size === 1 ? left.slice(0, plain.length) : null;
       if (theirs) theirs.forEach((a, i) => { take(plain[i]); out.set(a, 'already'); });
       else {
-        for (const a of left) out.set(a, { hold: `${visits[0].patientName} has ${left.length} visits that day and SimplePractice already has ${plain.length} under ${a.mainDoctor}, without saying which therapy it's for. This visit may be that one, so it wasn't booked. Check the calendar and book the missing one by hand.` });
+        for (const a of left) out.set(a, { unclear: plain.slice(), hold: `${visits[0].patientName} has ${left.length} visits that day (${left.map((x) => `${x.therapist}${x.discipline ? ` ${x.discipline}` : ''}`).join(', ')}) and SimplePractice already has ${plain.length} under ${a.mainDoctor}. The app opened it but couldn't tell which visit it is, so it booked none of them. Open it in SimplePractice, see whose it is, and book the other ${left.length - plain.length} by hand.` });
         plain.forEach(take);
       }
     }
@@ -232,6 +241,15 @@ function shareOut(pool, group, keyOf = () => '', ledger = new Set(), { past = fa
     }
   }
   return out;
+}
+
+/** An opened appointment the app couldn't read: its picture and page layout go to
+ *  a "Hope Booking Check" folder on the Desktop, to fix the reading from. */
+let bookingDebug = false;
+async function bookingSnapshot(page) {
+  const { setDebugDir, snapshot } = require('./notesFollowUp');
+  if (!bookingDebug) { setDebugDir(require('path').join(require('os').homedir(), 'Desktop', 'Hope Booking Check')); bookingDebug = true; }
+  await snapshot(page, 'booked-appointment').catch(() => {});
 }
 
 /** "Toby Fakename — Nardeen Abdelsayed (PT)" */
@@ -529,7 +547,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       const moved = [...byDate[date], ...(cancelledByDate[date] || [])].some((a) => a.rosterDoctor && a.rosterDoctor !== a.mainDoctor);
       const shared = moved || singleBillingOn(date, singleBilling);
       const isBilling = (c) => (mainDoctors || []).some((m) => book.namesPerson(c, m.name || m)) || (shared && [...DEMO_MAIN_DOCTORS.map((m) => m.name), singleBilling && singleBilling.provider].some((n) => n && book.namesPerson(c, n)));
-      const existingClients = day.titles.map((t) => ({ title: t.title, clinician: isBilling(t.clinician) ? t.clinician : '' }));
+      const existingClients = day.titles.map((t, index) => ({ index, title: t.title, clinician: isBilling(t.clinician) ? t.clinician : '' }));
       const ledgerToday = (key) => ledger.has(key) && !existingClients.length;
       say(onStep, `SimplePractice already has ${existingClients.length} appointment${existingClients.length === 1 ? '' : 's'} on ${date} — checking each visit against them.`);
       // A mutable pool of the names already on today's calendar: each entry can
@@ -554,6 +572,23 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       const keys = new Map();
       const seenKeys = {};
       for (const a of group) { const b = ledgerKey(a, 0); seenKeys[b] = (seenKeys[b] || 0) + 1; keys.set(a, ledgerKey(a, seenKeys[b])); }
+      // A client with several therapies and only some on the calendar: open what's
+      // there and read which therapy it is, so the missing ones can be booked.
+      if (shared) {
+        const trial = shareOut(existingPool.slice(), group, (a) => keys.get(a), ledger, { past: parseTargetDay(date) < new Date().setHours(0, 0, 0, 0) });
+        const unclear = new Map();
+        for (const [a, v] of trial) for (const e of (v && v.unclear) || []) unclear.set(e, a.patientName);
+        for (const [e, name] of unclear) {
+          say(onStep, `${name} has several therapies on ${date} — opening “${entryTitle(e)}” to see which one is already booked…`);
+          // A fresh calendar each time: any open appointment is left unsaved.
+          await page.goto('about:blank').catch(() => {});
+          const again = (await book.spNavigateToDate(page, date, onStep)) ? await book.spReadDay(page, date) : { ok: false, titles: [] };
+          const sameList = again.ok && again.titles.length === day.titles.length && again.titles.every((t, i) => t.title === day.titles[i].title);
+          e.therapy = sameList ? await book.readEntryTherapy(page, e.index, name, date).catch(() => null) : null;
+          say(onStep, e.therapy ? `  It's the ${e.therapy === 'private' ? 'private-pay' : e.therapy.toUpperCase()} visit.` : '  Couldn\'t tell which visit it is.');
+          if (!e.therapy && sameList) await bookingSnapshot(page);
+        }
+      }
       const settled = shared ? shareOut(existingPool, group, (a) => keys.get(a), ledger, { past: parseTargetDay(date) < new Date().setHours(0, 0, 0, 0) }) : new Map();
 
       const repeat = {};

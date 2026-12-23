@@ -96,6 +96,24 @@ check('…her PT that same past day, missing → booked', past([heather('Jane Fa
 check('…two OT visits, one under Heather → only the other is booked', past([heather('Jane Fakename')], [ot, { ...ot }]) === 'already,book');
 check('…and her PT that day still goes ahead', run([heather('Jane Fakename')], [pt28, ot]) === 'book,hold');
 check('one visit, one untagged entry → already there', run([caryn('Fakename, Jane')], [ot]) === 'already');
+// Three providers that day, one already on the calendar.
+const three = [pt28, ot, plan('Eileen McGonegal', '12/28/2026')];
+const read = (therapy) => ({ ...caryn('Jane Fakename'), therapy });
+check('three therapies, one there, not read → all held', run([caryn('Jane Fakename')], three) === 'hold,hold,hold');
+check('…read as PT (GP) → OT and speech are booked', run([read('pt')], three) === 'already,book,book');
+check('…read as OT (GO) → PT and speech are booked', run([read('ot')], three) === 'book,already,book');
+check('…read as speech (GN) → PT and OT are booked', run([read('slp')], three) === 'book,book,already');
+check('two there, both read → only the third is booked', run([read('pt'), read('slp')], three) === 'already,book,already');
+check('two there, one unreadable → the readable one is settled, the rest held', run([read('pt'), caryn('Jane Fakename')], three) === 'already,hold,hold');
+const PRIV = [{ name: 'Jane Fakename', status: 'private' }];
+const threePriv = ['Nardeen Abdelsayed', 'Jessica Trujillo', 'Eileen McGonegal'].map((t) => plan(t, '12/28/2026', RULE, PRIV));
+check('a private client: three identical visits, one there → exactly two are booked', run([caryn('Jane Fakename')], threePriv) === 'already,book,book');
+const mixed = [pt28, plan('Ernie Bojorquez', '12/28/2026')];
+check('PT and personal training, the private one there → PT is booked', run([read('private')], mixed) === 'book,already');
+const { therapyOfEntry } = require(path.join(__dirname, '..', 'src', 'main', 'book'));
+check('GP / GO / GN name the therapy', therapyOfEntry({ modifiers: ['GP', '', 'GP', '59'] }) === 'pt' && therapyOfEntry({ modifiers: ['go'] }) === 'ot' && therapyOfEntry({ modifiers: ['GN'] }) === 'slp');
+check('two therapies on one appointment, or PT/OT codes with no modifier → can\'t tell', therapyOfEntry({ modifiers: ['GP', 'GO'] }) === null && therapyOfEntry({ labels: ['97112 Neuromuscular'] }) === null);
+check('no code and no modifier → private; nothing read → can\'t tell', therapyOfEntry({ labels: ['Home Visit'] }) === 'private' && therapyOfEntry({}) === null);
 check('a private visit with only a tagged entry there → held', run([caryn('Jane PT Fakename')], [priv]) === 'hold');
 check('someone else on the calendar changes nothing', run([caryn('Mary Placeholder')], [ot]) === 'book');
 

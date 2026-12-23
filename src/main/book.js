@@ -875,7 +875,7 @@ async function readPresetService(page, codeSelect) {
 /** In the page: the appointment titles on one day. Events inside a day column
  *  (data-date) count only for their own day; an event outside any column counts
  *  only when the grid shows that single day. null = can't attribute safely. */
-function collectDayTitles({ grid, appt, iso }) {
+function collectDayTitles({ grid, appt, iso, pick = -1 }) {
   const root = document.querySelector(grid) || document;
   const days = new Set([...root.querySelectorAll('[data-date]')].map((e) => (e.getAttribute('data-date') || '').slice(0, 10)).filter(Boolean));
   // Whose column an appointment sits in: the resource's header, else whichever
@@ -895,14 +895,17 @@ function collectDayTitles({ grid, appt, iso }) {
     }).sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width);
     return heads.length ? heads[0].innerText.trim() : '';
   };
+  // `pick`: mark that entry (same order as the list) so it can be opened.
+  if (pick >= 0) for (const x of document.querySelectorAll('[data-hope-open]')) x.removeAttribute('data-hope-open');
   const out = [];
+  const add = (e, title) => { if (out.length === pick) e.setAttribute('data-hope-open', '1'); out.push({ title, clinician: columnOf(e) }); };
   for (const e of document.querySelectorAll(appt)) {
     const title = (e.getAttribute('data-appt-title') || '').trim();
     if (!title) continue;
     const col = e.closest('[data-date]');
-    if (col) { if ((col.getAttribute('data-date') || '').slice(0, 10) === iso) out.push({ title, clinician: columnOf(e) }); continue; }
+    if (col) { if ((col.getAttribute('data-date') || '').slice(0, 10) === iso) add(e, title); continue; }
     if (days.size > 1) return null;
-    out.push({ title, clinician: columnOf(e) });
+    add(e, title);
   }
   return out;
 }
@@ -936,6 +939,73 @@ async function spReadDay(page, date) {
   return { ok: false, titles: [] };
 }
 
+/**
+ * PURE: which therapy a booked appointment is, from its service lines: one of
+ * GP/GO/GN → pt/ot/slp; speech codes alone → slp; services with no code and no
+ * modifier → 'private'. null when it doesn't say, or says two things.
+ */
+function therapyOfEntry({ labels = [], modifiers = [] } = {}) {
+  const BY = { GP: 'pt', GO: 'ot', GN: 'slp' };
+  const kinds = new Set(modifiers.map((m) => BY[String(m || '').trim().toUpperCase()]).filter(Boolean));
+  if (kinds.size) return kinds.size === 1 ? [...kinds][0] : null;
+  const named = labels.map((l) => String(l || '').trim()).filter(Boolean);
+  if (!named.length) return null;
+  const codes = named.map((l) => (SERVICE_CODE_RE.exec(l) || [])[1]).filter(Boolean);
+  if (!codes.length) return 'private';
+  return codes.length === named.length && codes.some((c) => /^925(07|2[1-4])$/.test(c)) ? 'slp' : null;
+}
+
+/**
+ * Open the calendar's entry number `index` (spReadDay's order) and read which
+ * therapy it's for. LOOKS ONLY: nothing is typed and no Save or Delete is pressed;
+ * the caller leaves the page afterwards. The panel must show this client's name.
+ * → 'pt' | 'ot' | 'slp' | 'private' | null (couldn't tell)
+ */
+async function readEntryTherapy(page, index, clientName, date) {
+  const C = presets.SP.calendar;
+  const P = presets.SP.selectors;
+  // A form already open could be another appointment's.
+  if (await page.$(P.codeSelect).catch(() => null)) return null;
+  const day = date ? targetDay(date) : null;
+  const titles = await page.evaluate(collectDayTitles, { grid: C.grid, appt: C.apptTitle, iso: day ? isoDay(day) : '', pick: index }).catch(() => null);
+  const el = titles && titles[index] ? await page.$('[data-hope-open]') : null;
+  if (!el) return null;
+  await el.scrollIntoViewIfNeeded().catch(() => {});
+  await el.click({ timeout: 4000 }).catch(() => el.evaluate((e) => e.click()).catch(() => {}));
+  const surname = nameTokens(clientName).pop() || '';
+  let last = '';
+  const end = Date.now() + 10000;
+  while (Date.now() < end) {
+    await sleep(300);
+    const got = await page.evaluate(({ grid, codeSelect, modifiers, surname }) => {
+      const holdsCalendar = (e) => e.matches(grid) || !!e.querySelector(grid);
+      const text = (e) => (e.innerText || '').replace(/\s+/g, ' ');
+      const says = (e) => text(e).toLowerCase().includes(surname) || [...e.querySelectorAll('input')].some((i) => (i.value || '').toLowerCase().includes(surname));
+      // The appointment's own panel: around its service box, naming the client.
+      const sel = document.querySelector(codeSelect);
+      if (sel) {
+        let box = sel.parentElement;
+        while (box && box !== document.body && !holdsCalendar(box) && !says(box)) box = box.parentElement;
+        if (!box || box === document.body || holdsCalendar(box)) return null;
+        const labels = [...box.querySelectorAll(codeSelect)].map((s) => { const o = s.options[s.selectedIndex]; return o && !o.disabled && o.value ? (o.textContent || '').replace(/\s+/g, ' ').trim() : ''; });
+        return { labels, modifiers: [...box.querySelectorAll(`${modifiers}, input[placeholder="AA"]`)].map((i) => i.value) };
+      }
+      // Or a read-only summary that names the client and lists GP/GO/GN.
+      for (const e of document.querySelectorAll('[role="dialog"], [class*="flyout"], [class*="modal"], [class*="popover"], aside')) {
+        if (holdsCalendar(e) || !e.getClientRects().length || !says(e)) continue;
+        const m = text(e).match(/\b(GP|GO|GN)\b/g);
+        if (m) return { labels: [], modifiers: m };
+      }
+      return null;
+    }, { grid: C.grid, codeSelect: P.codeSelect, modifiers: P.modifierInputs, surname }).catch(() => null);
+    const now = got ? JSON.stringify(got) : '';
+    const therapy = got && now === last ? therapyOfEntry(got) : null; // two equal reads
+    if (therapy && (therapy !== 'private' || Date.now() > end - 7500)) return therapy; // modifiers may fill in late
+    last = now;
+  }
+  return null;
+}
+
 /** Read the client names already booked on the currently-shown calendar day. */
 async function spClientsOnDate(page) {
   try {
@@ -944,4 +1014,4 @@ async function spClientsOnDate(page) {
   } catch { return []; }
 }
 
-module.exports = { PROCEED_RE, bookAppointment, spNavigateToDate, spReadDay, readPresetService, SERVICE_CODE_RE, parseCalTitle, collectDayTitles, isoDay, spClientsOnDate, chooseOptionIndex, pickClinicianIndex, namesPerson, selectClinician, decideBilling, pickServiceOption, codeOptionIndex, serviceWords, seenLine, selectClient };
+module.exports = { therapyOfEntry, readEntryTherapy, PROCEED_RE, bookAppointment, spNavigateToDate, spReadDay, readPresetService, SERVICE_CODE_RE, parseCalTitle, collectDayTitles, isoDay, spClientsOnDate, chooseOptionIndex, pickClinicianIndex, namesPerson, selectClinician, decideBilling, pickServiceOption, codeOptionIndex, serviceWords, seenLine, selectClient };
