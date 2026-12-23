@@ -49,12 +49,33 @@ const moved = DEMO_PROVIDERS.map((p) => ({ ...p, mainDoctor: 'Caryn McAllister' 
 const planWith = (roster, mains, rule) => (p) => planAppointments([{ patientName: 'Jane Fakename', doctorName: p.name, date: '12/17/2026', type: 'Follow-Up Visit' }], roster, mains, [], CL, rule)[0];
 const same = (a, b) => a.mainDoctor === 'Caryn McAllister' && JSON.stringify({ ...a, mainDoctor: '' }) === JSON.stringify({ ...b, mainDoctor: '' });
 const asWas = planWith(DEMO_PROVIDERS, DEMO_MAIN_DOCTORS, null);
-check('unchanged roster: every therapist has the same code as before', DEMO_PROVIDERS.every((p) => therapyOf(p, DEMO_MAIN_DOCTORS).code === mainCodeFor(p.mainDoctor, DEMO_MAIN_DOCTORS)));
+check('unchanged roster: every therapist has the same code as before', DEMO_PROVIDERS.filter((p) => !/SW/.test(p.discipline)).every((p) => therapyOf(p, DEMO_MAIN_DOCTORS).code === mainCodeFor(p.mainDoctor, DEMO_MAIN_DOCTORS)));
 check('everyone switched: codes, modifiers and discipline as they were', DEMO_PROVIDERS.every((p) => same(planWith(moved, DEMO_MAIN_DOCTORS, ALWAYS)(p), asWas(p))));
 check('…with the one-provider rule off too', DEMO_PROVIDERS.every((p) => same(planWith(moved, DEMO_MAIN_DOCTORS, null)(p), asWas(p))));
 check('…and with Heather and Karine removed as main doctors', DEMO_PROVIDERS.every((p) => same(planWith(moved, [DEMO_MAIN_DOCTORS[0]], ALWAYS)(p), asWas(p))));
 check('a new OT added under Caryn is OT', therapyOf({ name: 'New Person', discipline: 'OT', mainDoctor: 'Caryn McAllister' }, DEMO_MAIN_DOCTORS).code === 'GO');
 check('a code the office made up is left alone', therapyOf({ name: 'New Person', discipline: 'OT', mainDoctor: 'X Y' }, [{ name: 'X Y', code: 'ZZ' }]).code === 'ZZ');
+
+console.log('# the "Therapist general codes" sheet (Dec 2026)');
+const m = require(path.join(__dirname, '..', 'src', 'main', 'model'));
+const { decideBilling } = require(path.join(__dirname, '..', 'src', 'main', 'book'));
+const lines = (who, clients = CL) => plan(who, '12/28/2026', RULE, clients).services.map((s) => `${s.code}x${s.units}:${s.modifiers.join('+')}`).join(' ');
+check('PT and OT', lines('Gianna Hernandez') === '97112x2:GP 97530x2:GP+59' && lines('Keysa Nieves') === '97112x2:GO 97530x2:GO+59' && lines('Linda Yingling') === '97112x2:GP 97530x2:GP+59');
+check('speech: 92526, and 59 on 97535', lines('Evelyn Marin') === '92523x1:GN 92507x1:GN 92526x1:GN 97535x2:GN+59');
+check('speech assistants: no 92523', lines('Paul Bertuglia') === '92507x1:GN 92526x1:GN 97535x2:GN+59');
+check('Karine: 97535 without 59, as on the sheet', lines('Karine Rocha de Benedicto') === '92523x1:GN 92507x1:GN 92526x1:GN 97535x2:GN');
+check('social work: 90837 x1, no GP', lines('Marcie Carlson') === '90837x1:' && lines('Nathalia (Lesly) Fajardo') === '90837x1:');
+const coded = { found: true, hasCode: true, label: '97530 Therapeutic activities' };
+const bill = (who, clients = CL) => decideBilling(plan(who, '12/28/2026', RULE, clients), coded);
+check('a trainer with an INSURED client: private pay, Personal Training, no codes', ['Ernie Bojorquez', 'Delicatina Osipow', 'Richard Boehmcke'].every((w) => { const b = bill(w); return b.mode === 'private' && b.services.length === 0 && b.wantService === 'Personal Training'; }));
+check('John Pender with no private service, insurance preset → held, never billed', bill('John Pender').mode === 'hold');
+check('a PT line on the client list is never lent to a trainer', bill('Ernie Bojorquez', [{ name: 'Jane Fakename', status: 'insurance', codes: 'Gianna: 97112 x2 (GP), 97530 x2 (GP,59)' }]).mode === 'private');
+const old = [{ name: 'Joan Black', discipline: 'SLP', mainDoctor: 'Caryn McAllister', codes: m.parseCodes('92626 x1'), privateService: 'Speech' }, { name: 'Abby Ramage', discipline: 'PT', mainDoctor: 'Caryn McAllister', codes: m.parseCodes('97110 x1') }];
+const up = m.applyCodeSheet(old);
+check('an existing roster: codes replaced, main doctor and private service kept', m.formatCodes(up.providers[0].codes) === '92523, 92507, 92526, 97535 x2 (59)' && up.providers[0].mainDoctor === 'Caryn McAllister' && up.providers[0].privateService === 'Speech');
+check('someone not on the sheet is untouched', JSON.stringify(up.providers[1]) === JSON.stringify(old[1]));
+check('nobody is listed twice', new Set(up.providers.map((p) => m.normalizeName(p.name))).size === up.providers.length);
+check('"Private" typed in the codes box is kept when the roster is saved', m.makeProvider({ name: 'A B', codes: 'Private' }).privateOnly === true && !m.makeProvider({ name: 'A B', codes: '97112 x2' }).privateOnly);
 
 console.log('# never booked twice');
 const caryn = (title) => ({ title, clinician: 'Caryn McAllister' });

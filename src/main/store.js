@@ -38,6 +38,7 @@ const DEFAULTS = {
   // therapist keeps their main doctor in the roster (it decides PT/OT/speech codes).
   singleBilling: { enabled: true, provider: 'Caryn McAllister', from: '' },
   singleBillingVersion: 0,  // one-time updates applied (1 = always, no start date)
+  codeSheetVersion: 0,      // the practice's "Therapist general codes" sheet applied (1 = Dec 2026)
   rosterVersion: 0,         // the practice's roster sheet merged in (3 = Oct 2026 "Billing Providers")
   bookedKeys: [],           // visit keys already booked, so live runs never double-book
   chartReview: null,        // last chart review: { at, results:[{ patientName, items:[9 checks] }] }

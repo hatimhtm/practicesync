@@ -248,9 +248,9 @@ const plan = (patient, therapist, extra = {}, clients = CLIENTS) =>
   check('Insurance on the list, preset with no code → the codes are ADDED and flagged', r.mode === 'insurance' && r.services.length === 2 && /client list says Insurance, so the codes were added/.test(r.warnings[0]));
   r = d(plan('Rowan Testerly', 'Gianna Hernandez'), coded);
   check('Insurance with a coded preset → codes, nothing to flag', r.mode === 'insurance' && r.services.length === 2 && !r.warnings.length);
-  r = d(plan('Rowan Testerly', 'Jade Lee MeeSook'), coded);
-  check('Insurance, but no codes for Jade anywhere → SimplePractice\'s preset kept and flagged', r.mode === 'insurance' && r.keptPreset && /preset "97535/.test(r.warnings[0]));
-  r = d(plan('Rowan Testerly', 'Jade Lee MeeSook'), plain);
+  r = d(plan('Rowan Testerly', 'Regis Saget'), coded);
+  check('Insurance, but no codes for Regis anywhere → SimplePractice\'s preset kept and flagged', r.mode === 'insurance' && r.keptPreset && /preset "97535/.test(r.warnings[0]));
+  r = d(plan('Rowan Testerly', 'Regis Saget'), plain);
   check('…and with no coded preset either → held ("codes")', r.mode === 'hold' && r.holdKind === 'codes');
   r = d(plan('Nora Newname', 'Jade Lee MeeSook'), plain);
   check('not on the list, preset with no code → private with the therapist\'s service (Massage), not required', r.mode === 'private' && r.wantService === 'Massage' && !r.serviceRequired);
@@ -282,7 +282,7 @@ const plan = (patient, therapist, extra = {}, clients = CLIENTS) =>
 const SERVICES = [
   { value: 's1', label: '97112 Neuromuscular re-education' }, { value: 's2', label: '97530 Therapeutic activities' },
   { value: 's3', label: '92507 Speech treatment' }, { value: 's4', label: '92523 Speech sound and language evaluation' },
-  { value: 's5', label: '97535 Self-care / home management training' }, { value: 's6', label: '92626 Auditory rehabilitation' },
+  { value: 's5', label: '97535 Self-care / home management training' }, { value: 's6', label: '92526 Treatment of swallowing dysfunction' },
   { value: 'hv', label: 'Home Visit' }, { value: 'mt', label: 'Massage Therapy' }, { value: 'ptr', label: 'Personal Training' },
 ];
 function fakeDialog(cfg) {
@@ -390,7 +390,7 @@ async function testBooking() {
     check('a code SimplePractice doesn\'t offer (97535) → not saved', !r.res.ok && r.saved === null && r.res.reason === 'codes');
     check('…saying which code, and what the line would have kept', /no service 97535/.test(r.res.error) && /97530 Therapeutic activities/.test(r.res.error));
     r = await run('speech-ok', { clients: [{ name: 'Rowan Testerly', preset: 's2' }] }, speech);
-    check('with 97535 offered, the speech visit gets 92523, 92507, 92626, 97535 x2 (never 97530)', r.res.ok && r.saved && r.saved.lines.map((l) => l.label.slice(0, 5)).join() === '92523,92507,92626,97535' && r.saved.lines[3].units === '2');
+    check('with 97535 offered, the speech visit gets 92523, 92507, 92526, 97535 x2 (never 97530)', r.res.ok && r.saved && r.saved.lines.map((l) => l.label.slice(0, 5)).join() === '92523,92507,92526,97535' && r.saved.lines[3].units === '2');
 
     r = await run('massage', { clients: [{ name: 'Ida Placeholder', preset: 's5' }] }, asPlan('Ida Placeholder', 'Jade Lee MeeSook'));
     check('"Jade: Massage", preset an insurance code → saved as Massage Therapy, one line, no codes', r.res.ok && r.saved && r.saved.lines.length === 1 && r.saved.lines[0].label === 'Massage Therapy' && !r.saved.lines[0].mods.length);

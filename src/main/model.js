@@ -87,12 +87,15 @@ function formatCodes(codes) {
  *  `discipline` (PT/OT/SLP/…) is a free-text label the user can see and edit; it
  *  doesn't affect booking (the modifier comes from the big doctor), but it keeps
  *  the roster readable and matches how the practice organizes its therapists. */
-function makeProvider({ name, mainDoctor, codes, discipline, privateService }) {
+function makeProvider({ name, mainDoctor, codes, discipline, privateService, privateOnly }) {
   return {
     name: String(name || '').trim(),
     mainDoctor: String(mainDoctor || '').trim(),
     discipline: String(discipline || '').trim(),
     codes: parseCodes(codes),
+    // "Private" written instead of codes: this therapist never bills insurance, so
+    // their visits are private pay whoever the client is.
+    ...(privateOnly || (typeof codes === 'string' && /\bprivate\b/i.test(codes) && !parseCodes(codes).length) ? { privateOnly: true } : {}),
     // The SimplePractice service this therapist's PRIVATE-PAY visits get
     // ("Massage", "Personal Training"). Blank = keep the client's preset service.
     privateService: String(privateService || '').trim(),
@@ -388,6 +391,8 @@ function codeForDiscipline(discipline) {
  * Returns { code: 'GP'|'GO'|'GN'|…, doctor }.
  */
 function therapyOf(provider, mainDoctors) {
+  // Social work (90837) isn't PT, OT or speech: no GP/GO/GN, whoever it's under.
+  if (/\b(L?C?SW|LMSW|MSW)\b/i.test(provider.discipline || '')) return { code: '', doctor: provider.mainDoctor };
   const set = mainCodeFor(provider.mainDoctor, mainDoctors);
   const asIs = { code: set, doctor: provider.mainDoctor };
   if (!MAIN_CODES.includes(set)) return asIs; // no code, or one the office made up: theirs wins
@@ -539,7 +544,7 @@ function seedPrivateServices(providers) {
 // A fresh install starts with it; an existing install merges it in once (see
 // mergeRoster) without touching anyone's codes.
 const C = 'Caryn McAllister', H = 'Heather Vines-Dubose', K = 'Karine Rocha de Benedicto';
-const DEMO_PROVIDERS = [
+const ROSTER = [
   // — Caryn McAllister · Physical Therapy —
   seedProvider('Caryn McAllister', 'PT', C),
   seedProvider('Delicatina Osipow', 'CPT', C),
@@ -601,6 +606,74 @@ const DEMO_PROVIDERS = [
   seedProvider('Yamela Cando', 'SLP', K),
 ];
 
+// The practice's "Therapist general codes" sheet (Dec 2026): each therapist's
+// standard codes, as written there ("Private" = no codes). GP/GO/GN aren't
+// repeated here — they come from the therapy (therapyOf).
+const PT_OT = '97112 x2, 97530 x2 (59)';
+const SPEECH = '92523 x1, 92507 x1, 92526 x1, 97535 x2 (59)';
+const SPEECH_ASSISTANT = '92507 x1, 92526 x1, 97535 x2 (59)'; // no evaluation (92523)
+const CODE_SHEET = [
+  ['Bruce Francisco', 'COTA', H, PT_OT],
+  ['Caryn McAllister', 'PT', C, PT_OT],
+  ['Colleen Kopchik', 'SLPA', K, SPEECH_ASSISTANT],
+  ['Danielle Reichert', 'COTA', H, PT_OT],
+  ['Delicatina Osipow', 'CPT', C, 'Private'],
+  ['Eileen McGonegal', 'SLP', K, SPEECH],
+  ['Erica Cutler', 'PT', C, PT_OT],
+  ['Ernie Bojorquez', 'CPT', C, 'Private'],
+  ['Evelyn Marin', 'SLP', K, SPEECH],
+  ['Gianna Hernandez', 'PT', C, PT_OT],
+  ['Hayley Brooks-Wallin', 'OT', H, PT_OT],
+  ['Heather Vines-Dubose', 'OT', H, PT_OT],
+  ['Jade Lee MeeSook', 'LMT', C, 'Private'], // "Meesook (jade) Diaz Lee" on the sheet
+  ['Jennifer Barstrom', 'PT', C, PT_OT],
+  ['Jessica Trujillo', 'OT', H, PT_OT],
+  ['Joan Black', 'SLP', K, SPEECH],
+  ['John Pender', 'Flexologist', C, 'Private'],
+  ['JR Meehan', 'PT', C, PT_OT],
+  ['Julie Connery-Smith', 'PT', C, PT_OT],
+  ['Karine Rocha de Benedicto', 'SLP', K, '92523 x1, 92507 x1, 92526 x1, 97535 x2'], // no 59 on the sheet
+  ['Keysa Nieves', 'OT', H, PT_OT],
+  ['Linda Yingling', 'PTA', C, PT_OT],
+  ['Marcie Carlson', 'MSW', C, '90837 x1'],
+  ['Michael Goldsmith', 'PT', C, PT_OT],
+  ['Michelle Minnocci', 'PT', C, PT_OT],
+  ['Nathalia (Lesly) Fajardo', 'LCSW/LMT', C, '90837 x1'],
+  ['Nicki Mancusi', 'COTA', H, PT_OT],
+  ['Nicole Lee-Williams', 'OT', H, PT_OT],
+  ['Peter Blair', 'LMT', C, 'Private'],
+  ['Paul Bertuglia', 'SLPA', K, SPEECH_ASSISTANT],
+  ['Raquel Godoi', 'SOT', H, PT_OT],
+  ['Rebecca Passante', 'PT', C, PT_OT],
+  ['Richard Boehmcke', 'NASM - CPT', C, 'Private'],
+  ['Samantha Comrie', 'SLP CF', K, SPEECH],
+  ['Sarah Zahner', 'PT', C, PT_OT],
+  ['Yamela Cando', 'SLP', K, SPEECH],
+];
+const CODE_SHEET_VERSION = 1;
+
+/** Put the sheet's codes on the roster: a therapist already there gets the sheet's
+ *  codes and keeps everything else (name, main doctor, private-pay service); one
+ *  who's missing is added; anyone not on the sheet is untouched. */
+function applyCodeSheet(current, sheet = CODE_SHEET) {
+  const providers = (current || []).map((p) => ({ ...p }));
+  const changed = [], added = [];
+  for (const [name, discipline, mainDoctor, codes] of sheet) {
+    const next = makeProvider({ name, discipline, mainDoctor, codes, privateService: suggestPrivateService(discipline) });
+    let p = providers.find((x) => sameName(x.name, name));
+    if (!p) {
+      const near = providers.filter((x) => sameStaff(x.name, name) && !sheet.some((o) => o[0] !== name && sameStaff(x.name, o[0])));
+      if (near.length === 1) p = near[0];
+    }
+    if (!p) { providers.push(next); added.push(name); continue; }
+    if (formatCodes(p.codes) !== formatCodes(next.codes) || !!p.privateOnly !== !!next.privateOnly) changed.push(name);
+    p.codes = next.codes;
+    if (next.privateOnly) p.privateOnly = true; else delete p.privateOnly;
+  }
+  return { providers, changed, added };
+}
+const DEMO_PROVIDERS = applyCodeSheet(ROSTER).providers;
+
 // Bumped whenever DEMO_PROVIDERS changes, so existing installs merge it once.
 const ROSTER_VERSION = 3;
 
@@ -647,6 +720,9 @@ function mergeRoster(current, sheet = DEMO_PROVIDERS) {
 }
 
 module.exports = {
+  applyCodeSheet,
+  CODE_SHEET,
+  CODE_SHEET_VERSION,
   normalizeName,
   sameName,
   isNonPatient,

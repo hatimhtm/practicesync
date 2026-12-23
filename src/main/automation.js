@@ -133,6 +133,15 @@ function planAppointments(visits, providers, mainDoctors = [], selfPayClients = 
         warnings.push(`${provider.name} isn't on ${v.patientName}'s code list — used ${provider.name}'s standard codes (${formatServices(standard) || 'none'})`);
       }
     }
+    // A therapist who never bills insurance (trainers, massage, stretch): private pay,
+    // even for an insured client — unless the client's own list gives them codes.
+    if (provider && provider.privateOnly && codeSource !== 'patient') {
+      selfPay = true;
+      privateDefinite = true;
+      services = [];
+      codeSource = 'standard';
+      warnings.length = 0;
+    }
     // Private pay with no service on the client's line: the therapist's own
     // private-pay service (Doctors & Codes), e.g. Jade → Massage.
     if (selfPay && !privateService && provider && provider.privateService) { privateService = provider.privateService; serviceFrom = 'therapist'; }
@@ -173,7 +182,7 @@ function planAppointments(visits, providers, mainDoctors = [], selfPayClients = 
       services: selfPay ? [] : services,
       // The codes this visit would carry if SimplePractice shows it's insurance
       // (preset service with a code) — used only when the plan guessed private.
-      insuranceServices: provider && payer !== 'private' ? services : [],
+      insuranceServices: provider && payer !== 'private' && !(provider.privateOnly && privateDefinite) ? services : [],
       confidence,
       reason: provider ? undefined : (reason || 'not recognized'),
       key: visitKey(v),

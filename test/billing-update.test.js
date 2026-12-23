@@ -101,7 +101,7 @@ const lines = (p) => p.services.map((s) => `${s.code}x${s.units}${s.modifiers.le
   check('every sheet therapist ends up exactly once', m.DEMO_PROVIDERS.every((s) => r.providers.filter((p) => m.sameName(p.name, s.name) || (s.name === 'Nardeen Abdelsayed' && p.name === 'Nardeen A')).length === 1));
   const again = m.mergeRoster(r.providers);
   check('merging twice changes nothing', JSON.stringify(again.providers) === JSON.stringify(r.providers) && !again.added.length && !again.moved.length);
-  check('a fresh install is just the sheet (56 therapists)', m.mergeRoster([]).providers.length === 56);
+  check('a fresh install is just the sheet (60 therapists)', m.mergeRoster([]).providers.length === 60);
   for (const [pf, want] of [['Joanne P', 'Joanne Paulino'], ['Joan B', 'Joan Black'], ['Francesca D', 'Francesca Day'], ['Francesca F', 'Francesca Fidaleo'], ['Eileen M', 'Eileen McGonegal'], ['Nardeen Abdelsayed', 'Nardeen Abdelsayed'], ['Evelyn Marin', 'Evelyn Marin']]) {
     const hit = m.matchProvider(pf, m.DEMO_PROVIDERS);
     check(`"${pf}" → ${want}`, hit.provider && hit.provider.name === want);

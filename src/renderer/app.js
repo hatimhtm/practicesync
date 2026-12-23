@@ -86,7 +86,7 @@ async function refresh() {
   nfRefreshMatch();
   if (!draftMains.length) draftMains = (settings.mainDoctors || []).map(normMain);
   if (!draftProviders.length && providers.length) {
-    draftProviders = providers.map((p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: formatCodes(p.codes), privateService: p.privateService || '' }));
+    draftProviders = providers.map((p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: p.privateOnly ? 'Private' : formatCodes(p.codes), privateService: p.privateService || '' }));
   }
   renderSingleBilling();
   renderMains();
@@ -235,7 +235,7 @@ $('#interpretBtn').addEventListener('click', async () => {
   const res = await window.api.parseRoster(text);
   $('#interpretBtn').disabled = false;
   $('#interpretBtn').textContent = 'Interpret with AI';
-  draftProviders = (res.providers || []).map((p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: formatCodes(p.codes), privateService: p.privateService || '' }));
+  draftProviders = (res.providers || []).map((p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: p.privateOnly ? 'Private' : formatCodes(p.codes), privateService: p.privateService || '' }));
   // Fold in any detected big-doctor 2-letter codes (e.g. "under Heather - GO").
   if (res.mainCodeHints) {
     for (const [name, code] of Object.entries(res.mainCodeHints)) {

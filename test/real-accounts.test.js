@@ -133,7 +133,7 @@ const SP_HTML = `<!doctype html><html><body>
   const gi = planned.find((p) => p.doctorName === 'Gianna G');
   check('Gianna → Caryn (GP)', gi.mainDoctor === 'Caryn McAllister' && gi.services[0].modifiers.includes('GP'));
   const sam = planned.find((p) => p.doctorName === 'Sam Comrie');
-  check('Sam Comrie → Samantha Comrie / Karine (GN), 4 speech services', sam.mainDoctor === 'Karine Rocha de Benedicto' && sam.services.map((s) => s.code + 'x' + s.units).join(',') === '92523x1,92507x1,92626x1,97535x2' && sam.services.every((s) => s.modifiers.includes('GN')));
+  check('Sam Comrie → Samantha Comrie / Karine (GN), 4 speech services', sam.mainDoctor === 'Karine Rocha de Benedicto' && sam.services.map((s) => s.code + 'x' + s.units).join(',') === '92523x1,92507x1,92526x1,97535x2' && sam.services.every((s) => s.modifiers.includes('GN')));
 })();
 
 (function testNonPatientSkip() {
@@ -229,7 +229,7 @@ const SP_HTML = `<!doctype html><html><body>
   console.log('# Discipline codes — Speech / PT / OT');
   const m = require(path.join(__dirname, '..', 'src', 'main', 'model'));
   const codesOf = (name) => m.formatCodes(DEMO_PROVIDERS.find((p) => p.name === name).codes);
-  check('Speech (SLP) → 92523, 92507, 92626, 97535 x2', codesOf('Joan Black') === '92523, 92507, 92626, 97535 x2');
+  check('Speech (SLP) → 92523, 92507, 92526, 97535 x2 (59)', codesOf('Joan Black') === '92523, 92507, 92526, 97535 x2 (59)');
   check('PT → 97112 x2, 97530 x2', codesOf('Gianna Hernandez') === '97112 x2, 97530 x2 (59)');
   check('OT → 97112 x2, 97530 x2', codesOf('Amanda Meyer') === '97112 x2, 97530 x2 (59)');
 })();

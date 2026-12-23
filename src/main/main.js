@@ -17,7 +17,7 @@ if (process.env.PS_DATA_DIR) app.setPath('userData', process.env.PS_DATA_DIR);
 const store = require('./store');
 const { runSync } = require('./automation');
 const { parseRoster, appleIntelligenceAvailable, detectEngines, appleHelperPath } = require('./ai');
-const { DEMO_MAIN_DOCTORS, DEMO_PROVIDERS, UNIT_CODES, OLD_SPEECH_CODES, parseCodes, formatCodes, makeProvider, makeMainDoctor, ROSTER_VERSION, mergeRoster, normalizeName, seedPrivateServices, clientFor } = require('./model');
+const { DEMO_MAIN_DOCTORS, DEMO_PROVIDERS, UNIT_CODES, OLD_SPEECH_CODES, parseCodes, formatCodes, makeProvider, makeMainDoctor, ROSTER_VERSION, CODE_SHEET_VERSION, applyCodeSheet, mergeRoster, normalizeName, seedPrivateServices, clientFor } = require('./model');
 const liveEngine = require('./liveEngine');
 const { teach, runSiteDemo } = liveEngine;
 const { runFullSync, readPfSchedule, expandDates, pfNavigateToDate, waitForDayRows, PROBLEM, REMINDER } = require('./sync');
@@ -1157,6 +1157,17 @@ app.whenReady().then(() => {
       const cur = store.load();
       const seeded = seedPrivateServices(cur.providers || []);
       store.save({ providers: seeded.providers, privateServicesSeeded: true, privateServicesNote: seeded.filled });
+    } catch {}
+  }
+  // Dec 2026 (once): the practice's "Therapist general codes" sheet. The list as it
+  // was before is kept in the settings file.
+  if ((store.load().codeSheetVersion || 0) < CODE_SHEET_VERSION) {
+    try {
+      const cur = store.load();
+      if (cur.providers && cur.providers.length) {
+        const r = applyCodeSheet(cur.providers);
+        store.save({ providers: r.providers, codeSheetVersion: CODE_SHEET_VERSION, providersBeforeCodeSheet: cur.providers, codeSheetNote: { changed: r.changed, added: r.added, at: nowISO() } });
+      } else store.save({ codeSheetVersion: CODE_SHEET_VERSION });
     } catch {}
   }
   // Earlier chart reviews misread pages (the "Go to…" dropdown was taken for the
