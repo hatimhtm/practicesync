@@ -4,6 +4,7 @@ const https = require('https');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFile } = require('child_process');
 const { app, shell } = require('electron');
 
 /**
@@ -114,6 +115,17 @@ function download(url, dest, onProgress) {
   });
 }
 
+/** Close installer windows left from earlier updates (one in use stays). */
+async function ejectOldInstallers(volumes = '/Volumes') {
+  let names = [];
+  try { names = fs.readdirSync(volumes).filter((n) => /^Hope (Billing )?Assistant( \d+)?$/.test(n)); } catch {}
+  for (const n of names) {
+    const vol = path.join(volumes, n);
+    if (app.getPath('exe').startsWith(`${vol}/`)) continue;
+    await new Promise((done) => execFile('/usr/bin/hdiutil', ['detach', '-quiet', vol], { timeout: 10000 }, () => done()));
+  }
+}
+
 /**
  * The "Update now" action: download the new .dmg in-app (with progress), then
  * open it so the user just drags Hope Assistant onto Applications. Falls back to a
@@ -135,7 +147,10 @@ async function downloadAndOpen({ onStatus } = {}) {
     say({ phase: 'error', error: 'The new version is still being uploaded — try again in a few minutes.' });
     return;
   }
-  const dest = path.join(os.tmpdir(), 'Hope Billing Assistant-Update.dmg');
+  // A new file each time: macOS re-opens the installer window it already has for a
+  // file of the same name, so an update could show (and reinstall) the last version.
+  await ejectOldInstallers();
+  const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hope-update-')), 'Hope Billing Assistant-Update.dmg');
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       say({ phase: 'downloading', percent: 0 });
