@@ -35,6 +35,15 @@ check('no rule, or an unreadable date → the main doctors', plan('Jessica Truji
 const priv = plan('Jessica Trujillo', '12/28/2026', RULE, [{ name: 'Jane Fakename', status: 'private' }]);
 check('a private client: under Caryn, still no codes', priv.mainDoctor === 'Caryn McAllister' && priv.services.length === 0);
 
+console.log('# always (no start date)');
+const ALWAYS = { enabled: true, provider: 'Caryn McAllister', from: '' };
+const all = ['Jessica Trujillo', 'Eileen McGonegal', 'Nardeen Abdelsayed'].map((t) => [plan(t, '12/17/2026', ALWAYS), plan(t, '12/17/2026', null)]);
+check('an earlier day (12/17) is under Caryn for OT, speech and PT', all.every(([a]) => a.mainDoctor === 'Caryn McAllister'));
+check('every therapist on the roster: Caryn, and nothing else about the visit changes', DEMO_PROVIDERS.every((p) => {
+  const a = plan(p.name, '12/17/2026', ALWAYS), b = plan(p.name, '12/17/2026', null);
+  return a.mainDoctor === 'Caryn McAllister' && JSON.stringify({ ...a, mainDoctor: '' }) === JSON.stringify({ ...b, mainDoctor: '' });
+}));
+
 console.log('# never booked twice');
 const caryn = (title) => ({ title, clinician: 'Caryn McAllister' });
 const heather = (title) => ({ title, clinician: 'Heather Vines-Dubose' });
@@ -48,6 +57,10 @@ check('one untagged entry, two therapies, no record → both held', run([caryn('
 check('…the booking record says it was the OT → PT is booked', run([caryn('Jane Fakename')], [pt28, ot], [ot.therapist]) === 'book,already');
 check('…and when it was the PT → OT is booked', run([caryn('Jane Fakename')], [pt28, ot], [pt28.therapist]) === 'already,book');
 check('OT already under Heather → held, not booked again under Caryn', run([heather('Jane Fakename')], [ot]) === 'hold');
+const past = (pool, visits) => { const m = shareOut(pool, visits, () => '', new Set(), { past: true }); return visits.map((v) => { const r = m.get(v); return r ? (r.hold ? 'hold' : r) : 'book'; }).join(); };
+check('a past day: OT already under Heather → already booked, no alert', past([heather('Jane Fakename')], [ot]) === 'already');
+check('…her PT that same past day, missing → booked', past([heather('Jane Fakename')], [pt28, ot]) === 'book,already');
+check('…two OT visits, one under Heather → only the other is booked', past([heather('Jane Fakename')], [ot, { ...ot }]) === 'already,book');
 check('…and her PT that day still goes ahead', run([heather('Jane Fakename')], [pt28, ot]) === 'book,hold');
 check('one visit, one untagged entry → already there', run([caryn('Fakename, Jane')], [ot]) === 'already');
 check('a private visit with only a tagged entry there → held', run([caryn('Jane PT Fakename')], [priv]) === 'hold');

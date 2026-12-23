@@ -1180,6 +1180,10 @@ app.whenReady().then(() => {
       }
     }
   } catch {}
+  // 1.14.0 started the one-provider rule on Dec 28; the office wants it always (once).
+  if ((store.load().singleBillingVersion || 0) < 1) {
+    try { store.save({ singleBilling: { ...store.load().singleBilling, from: '' }, singleBillingVersion: 1 }); } catch {}
+  }
   // Emails typed in earlier versions (one per therapist) become staff entries, once.
   try {
     const cur = store.load();

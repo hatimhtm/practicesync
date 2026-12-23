@@ -178,13 +178,14 @@ function cancelledStillBooked(pool, cancelled, shared = false) {
  * column no longer tells a client's sessions apart. Decide each of the day's
  * visits against the calendar, using the PT/OT/SLP tag in the title and, for
  * untagged titles, this app's own booking record. Returns a Map of visit →
- *   'already' — it's on the calendar;
+ *   'already' — it's on the calendar (a past visit still under the therapist's
+ *               own main doctor counts: it was booked before the change);
  *   { hold }  — can't tell whether it is: held, never booked twice;
  *   (absent)  — not on the calendar: book it.
  * Entries that are accounted for are removed from `pool`. `keyOf` gives a
  * visit's record key; `ledger` holds the keys this app booked.
  */
-function shareOut(pool, group, keyOf = () => '', ledger = new Set()) {
+function shareOut(pool, group, keyOf = () => '', ledger = new Set(), { past = false } = {}) {
   const out = new Map();
   const tagOf = (appt) => { const d = String(appt.discipline || '').toLowerCase(); return !appt.selfPay && /^(pt|ot|slp)$/.test(d) ? d : ''; };
   const tagsIn = (e) => (entryTitle(e).match(/\b(pt|ot|slp)\b/gi) || []).map((t) => t.toLowerCase());
@@ -205,7 +206,8 @@ function shareOut(pool, group, keyOf = () => '', ledger = new Set()) {
     // 2) Still under the therapist's own main doctor, from before the change.
     for (const a of visits.filter((x) => !out.has(x))) {
       const e = entries().find((x) => entryClinician(x) && otherColumn(x, a.mainDoctor || '') && a.rosterDoctor && book.namesPerson(entryClinician(x), a.rosterDoctor));
-      if (e) out.set(a, { hold: `“${entryTitle(e)}” is already on ${entryClinician(e)}'s column that day, booked before the change to ${a.mainDoctor}. It wasn't booked again. Move that appointment to ${a.mainDoctor} in SimplePractice.` });
+      if (e && past) { take(e); out.set(a, 'already'); }
+      else if (e) out.set(a, { hold: `“${entryTitle(e)}” is already on ${entryClinician(e)}'s column that day, booked before the change to ${a.mainDoctor}. It wasn't booked again. Move that appointment to ${a.mainDoctor} in SimplePractice.` });
     }
     // 3) Untagged titles: fine when there's one for every visit left, or when it can
     //    only be one kind of visit; else the booking record says whose they are.
@@ -550,7 +552,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       const keys = new Map();
       const seenKeys = {};
       for (const a of group) { const b = ledgerKey(a, 0); seenKeys[b] = (seenKeys[b] || 0) + 1; keys.set(a, ledgerKey(a, seenKeys[b])); }
-      const settled = shared ? shareOut(existingPool, group, (a) => keys.get(a), ledger) : new Map();
+      const settled = shared ? shareOut(existingPool, group, (a) => keys.get(a), ledger, { past: parseTargetDay(date) < new Date().setHours(0, 0, 0, 0) }) : new Map();
 
       const repeat = {};
       for (const appt of group) {

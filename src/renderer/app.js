@@ -165,7 +165,7 @@ function renderSingleBilling() {
   $('#sbProvider').innerHTML = names.map((n) => `<option value="${escapeHtml(n)}" ${n === r.provider ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('');
   if (document.activeElement !== $('#sbFrom')) $('#sbFrom').value = r.from || '';
   const day = r.from ? new Date(`${r.from}T00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : '';
-  $('#sbStatus').textContent = r.enabled && r.provider && day ? `Visits from ${day} on are booked under ${r.provider}.` : 'Off: each visit is booked under its therapist\'s main doctor.';
+  $('#sbStatus').textContent = r.enabled && r.provider ? (day ? `Visits from ${day} on are booked under ${r.provider}.` : `Every visit is booked under ${r.provider}.`) : 'Off: each visit is booked under its therapist\'s main doctor.';
 }
 async function saveSingleBilling(patch) {
   settings = await window.api.saveSettings({ singleBilling: { ...(settings.singleBilling || {}), ...patch } });
@@ -174,7 +174,7 @@ async function saveSingleBilling(patch) {
 }
 $$('#sbSeg button').forEach((b) => b.addEventListener('click', () => saveSingleBilling({ enabled: b.dataset.val === 'on' })));
 $('#sbProvider').addEventListener('change', () => saveSingleBilling({ provider: $('#sbProvider').value }));
-$('#sbFrom').addEventListener('change', () => { if ($('#sbFrom').value) saveSingleBilling({ from: $('#sbFrom').value }); });
+$('#sbFrom').addEventListener('change', () => saveSingleBilling({ from: $('#sbFrom').value }));
 
 function renderMains() {
   const wrap = $('#mainList');
