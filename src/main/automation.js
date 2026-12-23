@@ -1,6 +1,6 @@
 'use strict';
 
-const { matchProvider, mainCodeFor, isSelfPay, isSelfPayClient, clientFor, parseCodeBank, patientCodesFor, formatServices, cancellationOf } = require('./model');
+const { matchProvider, mainCodeFor, billingProviderFor, isSelfPay, isSelfPayClient, clientFor, parseCodeBank, patientCodesFor, formatServices, cancellationOf } = require('./model');
 const liveEngine = require('./liveEngine');
 
 /** Trim + drop blanks + drop case-insensitive duplicates, keeping first seen. */
@@ -68,7 +68,7 @@ function visitKey(v) {
 /** PT / OT / SLP for a big-doctor code, for messages. */
 const DISC_LABEL = { GP: 'PT', GO: 'OT', GN: 'SLP' };
 
-function planAppointments(visits, providers, mainDoctors = [], selfPayClients = [], clientPayers = []) {
+function planAppointments(visits, providers, mainDoctors = [], selfPayClients = [], clientPayers = [], singleBilling = null) {
   return visits.map((v) => {
     // A patient we searched for but couldn't open / had nothing to read — surface
     // it clearly, never guess.
@@ -162,7 +162,10 @@ function planAppointments(visits, providers, mainDoctors = [], selfPayClients = 
       codeSource,
       warnings,
       matched: Boolean(provider),
-      mainDoctor: provider ? provider.mainDoctor : null,
+      // Booked under this provider; rosterDoctor is the therapist's own main doctor,
+      // which still decides the discipline and its GP/GO/GN.
+      mainDoctor: provider ? billingProviderFor(v.date, provider.mainDoctor, singleBilling) : null,
+      rosterDoctor: provider ? provider.mainDoctor : null,
       mainCode,
       codes: provider ? provider.codes : [],
       // Self-pay lines are preset in SimplePractice, so we never impose CPT services.
@@ -184,7 +187,7 @@ function planAppointments(visits, providers, mainDoctors = [], selfPayClients = 
  *
  * @returns {Promise<{ok:boolean, dryRun:boolean, planned:Array, created:number, unmatched:number, error?:string}>}
  */
-async function runSync({ providers = [], mainDoctors = [], count = 6, dryRun = true, live = {}, bookedKeys = [], patientNames = [], date = '', onStep } = {}) {
+async function runSync({ providers = [], mainDoctors = [], count = 6, dryRun = true, live = {}, bookedKeys = [], patientNames = [], date = '', singleBilling = null, onStep } = {}) {
   const say = (m) => { try { if (typeof onStep === 'function') onStep(m); } catch {} };
   const read = await readVisits({ count, live, patientNames, date, onStep });
   if (!read.ok) return { ok: false, dryRun, planned: [], created: 0, unmatched: 0, skipped: 0, error: read.error, bookedKeys };
@@ -195,7 +198,7 @@ async function runSync({ providers = [], mainDoctors = [], count = 6, dryRun = t
   const already = new Set(bookedKeys);
   const newlyBooked = [];
 
-  const planned = planAppointments(read.visits, providers, mainDoctors);
+  const planned = planAppointments(read.visits, providers, mainDoctors, [], [], singleBilling);
   const bookable = planned.filter((p) => p.matched).length;
   if (!dryRun && bookable) say(`Booking ${bookable} appointment${bookable === 1 ? '' : 's'} in SimplePractice…`);
   let created = 0;

@@ -34,6 +34,9 @@ const DEFAULTS = {
   clientPayers: [],         // [{ name, status: 'private'|'insurance'|'contracted', id?, codes? }] — decides billing + codes per client (codes = one "Therapist: codes" line each)
   billingVersion: 0,        // one-time billing migrations applied (2 = Oct 2026 codes + payer list)
   rosterSeeded: false,      // whether the built-in doctor roster was pre-loaded on first run
+  // From this day every visit is booked under one provider in SimplePractice; each
+  // therapist keeps their main doctor in the roster (it decides PT/OT/speech codes).
+  singleBilling: { enabled: true, provider: 'Caryn McAllister', from: '2026-12-28' },
   rosterVersion: 0,         // the practice's roster sheet merged in (3 = Oct 2026 "Billing Providers")
   bookedKeys: [],           // visit keys already booked, so live runs never double-book
   chartReview: null,        // last chart review: { at, results:[{ patientName, items:[9 checks] }] }

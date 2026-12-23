@@ -141,6 +141,21 @@
         </div>
 
         <div class="card">
+          <div class="nf-daily">
+            <div>
+              <div class="card-k" style="margin-bottom:4px">Book everyone under one provider</div>
+              <p class="muted nf-help">From the date below, every appointment is booked in SimplePractice under this provider. Leave each therapist's main doctor as it is in the list below: it still decides PT, OT or speech (GP / GO / GN). Earlier dates keep the main doctors.</p>
+            </div>
+            <div class="seg seg-sm" id="sbSeg"><button data-val="on">On</button><button data-val="off">Off</button></div>
+          </div>
+          <div class="row nf-daily-opts">
+            <label class="cr-date"><span>Provider</span><select id="sbProvider"></select></label>
+            <label class="cr-date"><span>Starting</span><input type="date" id="sbFrom" /></label>
+            <span class="muted nf-help" id="sbStatus"></span>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-k">Your doctors</div>
           <p class="muted" style="font-size:13px;margin:2px 0 12px">One row per doctor: their name, their discipline (PT / OT / SLP…), the main doctor they bill under, their standard codes, and the SimplePractice service their <strong>private-pay</strong> visits get. <strong>A client's own code list comes first</strong>; the standard codes are only used when that list doesn't name this therapist, and the visit is then flagged on <button class="link" data-goto="alerts">Alerts</button> to check.</p>
           <p class="muted" style="font-size:13px;margin:-4px 0 12px"><strong>Private-pay service</strong>: what this therapist's private visits are booked as (Massage, Personal Training, Physical Therapy…), written as SimplePractice names the service. Left blank, a private visit keeps the service preset on the client in SimplePractice. A client's own line (for example <strong>Jade: Massage</strong>) wins over this.</p>

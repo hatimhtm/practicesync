@@ -371,6 +371,24 @@ function mainCodeFor(mainDoctorName, mainDoctors) {
 }
 
 /**
+ * Who a visit is booked under in SimplePractice. `rule` = { enabled, provider,
+ * from: 'YYYY-MM-DD' }: from that day on everyone is booked under one provider.
+ * The roster itself never changes — each therapist's main doctor still says
+ * whether they're PT, OT or speech (GP/GO/GN) — and earlier days, or a date that
+ * can't be read, keep the roster's provider.
+ */
+function billingProviderFor(date, rosterDoctor, rule) {
+  if (!singleBillingOn(date, rule)) return rosterDoctor;
+  return String(rule.provider).trim();
+}
+function singleBillingOn(date, rule) {
+  if (!rule || !rule.enabled || !String(rule.provider || '').trim()) return false;
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(date || '').trim());
+  if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(String(rule.from || ''))) return false;
+  return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` >= rule.from;
+}
+
+/**
  * Find the roster entry (subordinate doctor) for a Practice Fusion doctor name.
  *
  * Safety-first: a wrong match would book a patient under the WRONG primary
@@ -631,6 +649,8 @@ module.exports = {
   parseCodes,
   formatCodes,
   mainCodeFor,
+  billingProviderFor,
+  singleBillingOn,
   MAIN_CODES,
   DEMO_MAIN_DOCTORS,
   DEMO_PROVIDERS,

@@ -88,6 +88,7 @@ async function refresh() {
   if (!draftProviders.length && providers.length) {
     draftProviders = providers.map((p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: formatCodes(p.codes), privateService: p.privateService || '' }));
   }
+  renderSingleBilling();
   renderMains();
   renderProviders();
 
@@ -156,6 +157,25 @@ function renderSchedule(sched, lastResult) {
 function mainsFromInput() {
   return draftMains.map((m) => m.name).filter(Boolean);
 }
+// One provider for everyone, from a date (the roster's main doctors stay as they are).
+function renderSingleBilling() {
+  const r = settings.singleBilling || {};
+  $$('#sbSeg button').forEach((b) => b.classList.toggle('active', (b.dataset.val === 'on') === !!r.enabled));
+  const names = [...new Set([r.provider, ...(settings.mainDoctors || []).map((m) => normMain(m).name)].filter(Boolean))];
+  $('#sbProvider').innerHTML = names.map((n) => `<option value="${escapeHtml(n)}" ${n === r.provider ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('');
+  if (document.activeElement !== $('#sbFrom')) $('#sbFrom').value = r.from || '';
+  const day = r.from ? new Date(`${r.from}T00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : '';
+  $('#sbStatus').textContent = r.enabled && r.provider && day ? `Visits from ${day} on are booked under ${r.provider}.` : 'Off: each visit is booked under its therapist\'s main doctor.';
+}
+async function saveSingleBilling(patch) {
+  settings = await window.api.saveSettings({ singleBilling: { ...(settings.singleBilling || {}), ...patch } });
+  renderSingleBilling();
+  toast('Saved.');
+}
+$$('#sbSeg button').forEach((b) => b.addEventListener('click', () => saveSingleBilling({ enabled: b.dataset.val === 'on' })));
+$('#sbProvider').addEventListener('change', () => saveSingleBilling({ provider: $('#sbProvider').value }));
+$('#sbFrom').addEventListener('change', () => { if ($('#sbFrom').value) saveSingleBilling({ from: $('#sbFrom').value }); });
+
 function renderMains() {
   const wrap = $('#mainList');
   wrap.innerHTML = '';

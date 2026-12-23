@@ -23,7 +23,7 @@ const login = require('./login');
 const book = require('./book');
 const { extractVisits } = require('./extract');
 const { planAppointments } = require('./automation');
-const { isNonPatient, sameName, payerStatusFor, normalizeName } = require('./model');
+const { isNonPatient, sameName, payerStatusFor, normalizeName, singleBillingOn } = require('./model');
 const { encounterState } = require('./notesFollowUp');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -150,12 +150,83 @@ function newClientReminders(plans, already = new Set()) {
  * deleted by the app — the office removes it. `pool` holds the calendar entries
  * the day's real visits didn't account for.
  */
-function cancelledStillBooked(pool, cancelled) {
+function cancelledStillBooked(pool, cancelled, shared = false) {
   const out = [];
   for (const p of cancelled) {
     const disc = String(p.discipline || '').toLowerCase();
-    if (takeExistingFrom(pool, p.patientName, /^(pt|ot|slp)$/.test(disc) ? disc : '', p.mainDoctor || '')) {
+    const tag = /^(pt|ot|slp)$/.test(disc) ? disc : '';
+    // Under one provider: only an entry tagged for this therapy (or untagged) counts
+    // there, and it may still sit under the therapist's own main doctor.
+    const moved = p.rosterDoctor && p.rosterDoctor !== p.mainDoctor;
+    const fits = (e) => { const t = (entryTitle(e).match(/\b(pt|ot|slp)\b/gi) || []).map((x) => x.toLowerCase()); return !t.length || !tag || t.includes(tag); };
+    const found = shared
+      ? [p.mainDoctor, moved && p.rosterDoctor].filter(Boolean).some((who) => {
+        const i = pool.findIndex((e) => sameClient(entryTitle(e), p.patientName) && !otherColumn(e, who) && fits(e));
+        if (i >= 0) pool.splice(i, 1);
+        return i >= 0;
+      })
+      : takeExistingFrom(pool, p.patientName, tag, p.mainDoctor || '');
+    if (found) {
       out.push(outcome(p, 'cancelled_on_calendar', `${(p.cancel && p.cancel.term) || 'Cancelled'} in Practice Fusion, but it's on the SimplePractice calendar (it was added before it was cancelled). Delete it in SimplePractice so it isn't billed.`));
+    }
+  }
+  return out;
+}
+
+/**
+ * One provider for everyone: PT, OT and speech all sit in the same column, so the
+ * column no longer tells a client's sessions apart. Decide each of the day's
+ * visits against the calendar, using the PT/OT/SLP tag in the title and, for
+ * untagged titles, this app's own booking record. Returns a Map of visit →
+ *   'already' — it's on the calendar;
+ *   { hold }  — can't tell whether it is: held, never booked twice;
+ *   (absent)  — not on the calendar: book it.
+ * Entries that are accounted for are removed from `pool`. `keyOf` gives a
+ * visit's record key; `ledger` holds the keys this app booked.
+ */
+function shareOut(pool, group, keyOf = () => '', ledger = new Set()) {
+  const out = new Map();
+  const tagOf = (appt) => { const d = String(appt.discipline || '').toLowerCase(); return !appt.selfPay && /^(pt|ot|slp)$/.test(d) ? d : ''; };
+  const tagsIn = (e) => (entryTitle(e).match(/\b(pt|ot|slp)\b/gi) || []).map((t) => t.toLowerCase());
+  const take = (e) => pool.splice(pool.indexOf(e), 1);
+  const clients = [];
+  for (const a of group) {
+    const c = clients.find((x) => sameClient(x[0].patientName, a.patientName));
+    if (c) c.push(a); else clients.push([a]);
+  }
+  for (const visits of clients) {
+    const entries = () => pool.filter((e) => sameClient(entryTitle(e), visits[0].patientName));
+    const here = () => entries().filter((e) => !otherColumn(e, visits[0].mainDoctor || ''));
+    // 1) A title tagged for this visit's discipline.
+    for (const a of visits) {
+      const e = tagOf(a) && here().find((x) => tagsIn(x).includes(tagOf(a)));
+      if (e) { take(e); out.set(a, 'already'); }
+    }
+    // 2) Still under the therapist's own main doctor, from before the change.
+    for (const a of visits.filter((x) => !out.has(x))) {
+      const e = entries().find((x) => entryClinician(x) && otherColumn(x, a.mainDoctor || '') && a.rosterDoctor && book.namesPerson(entryClinician(x), a.rosterDoctor));
+      if (e) out.set(a, { hold: `“${entryTitle(e)}” is already on ${entryClinician(e)}'s column that day, booked before the change to ${a.mainDoctor}. It wasn't booked again. Move that appointment to ${a.mainDoctor} in SimplePractice.` });
+    }
+    // 3) Untagged titles: fine when there's one for every visit left, or when it can
+    //    only be one kind of visit; else the booking record says whose they are.
+    const left = visits.filter((x) => !out.has(x));
+    const plain = here().filter((e) => !tagsIn(e).length);
+    if (left.length && plain.length) {
+      const kinds = new Set(left.map((a) => `${a.discipline || ''}|${normalizeName(a.therapist || a.doctorName || '')}`));
+      const recorded = left.filter((a) => ledger.has(keyOf(a)));
+      const theirs = plain.length >= left.length ? left
+        : kinds.size === 1 ? left.slice(0, plain.length)
+        : recorded.length === plain.length ? recorded : null;
+      if (theirs) theirs.forEach((a, i) => { take(plain[i]); out.set(a, 'already'); });
+      else {
+        for (const a of left) out.set(a, { hold: `${visits[0].patientName} has ${left.length} visits that day and SimplePractice already has ${plain.length} under ${a.mainDoctor}, without saying which therapy it's for. This visit may be that one, so it wasn't booked. Check the calendar and book the missing one by hand.` });
+        plain.forEach(take);
+      }
+    }
+    // 4) A private visit, and only a PT/OT/SLP-tagged entry nobody claimed.
+    for (const a of visits.filter((x) => !out.has(x) && !tagOf(x))) {
+      const e = here()[0];
+      if (e) out.set(a, { hold: `“${entryTitle(e)}” is already on ${a.mainDoctor}'s column that day and may be this visit, so it wasn't booked. Check the calendar.` });
     }
   }
   return out;
@@ -211,7 +282,7 @@ function sameClient(title, name) {
 
 /** An entry for this client in a column that no visit of theirs today bills under. */
 function strayEntry(pool, name, group) {
-  const billings = group.filter((a) => sameClient(a.patientName, name)).map((a) => a.mainDoctor).filter(Boolean);
+  const billings = group.filter((a) => sameClient(a.patientName, name)).flatMap((a) => [a.mainDoctor, a.rosterDoctor]).filter(Boolean);
   return pool.find((e) => {
     const c = entryClinician(e);
     return c && sameClient(entryTitle(e), name) && !billings.some((b) => book.namesPerson(c, b));
@@ -358,7 +429,7 @@ async function readPfSchedule(page, dates, onStep) {
  * @param {function} opts.onMissingPatient  called with a patient name the SimplePractice
  *   search couldn't find (never called for agency/org rows — those are dropped earlier)
  */
-async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClients = [], clientPayers = [], bookedVisits = [], onBooked = null, save = false, onStep, onMissingPatient, overrides = null, context: existing } = {}) {
+async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClients = [], clientPayers = [], bookedVisits = [], onBooked = null, singleBilling = null, save = false, onStep, onMissingPatient, overrides = null, context: existing } = {}) {
   const result = { ok: true, planned: [], booked: 0, skipped: 0, failed: 0, unmatched: 0, missingPatients: [], outcomes: [], dryRun: !save };
   const own = !existing;
   let context = existing;
@@ -396,7 +467,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         if (payerStatusFor(v.patientName, clientPayers) === 'contracted') { result.skipped += 1; result.outcomes.push(outcome({ ...v, therapist: v.doctorName }, 'contracted', 'contracted — billed through the contract')); say(onStep, `Skip ${v.patientName} — contracted (not added to SimplePractice)`); return false; }
         return true;
       });
-      const plannedAll = planAppointments(visits, providers, mainDoctors, selfPayClients, clientPayers);
+      const plannedAll = planAppointments(visits, providers, mainDoctors, selfPayClients, clientPayers, singleBilling);
       plannedAll.forEach((p) => { p.date = date; });
       // Cancellations first: CX>24 / Therapist CX are never added, a cancellation
       // with no term is held, CX<24 goes on like any visit.
@@ -452,7 +523,8 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       }
       // Only a column headed by one of the billing providers counts as "whose column"
       // (a Week view's columns are headed by dates, not people).
-      const isBilling = (c) => (mainDoctors || []).some((m) => book.namesPerson(c, m.name || m));
+      const shared = singleBillingOn(date, singleBilling);
+      const isBilling = (c) => (mainDoctors || []).some((m) => book.namesPerson(c, m.name || m)) || (shared && book.namesPerson(c, singleBilling.provider));
       const existingClients = day.titles.map((t) => ({ title: t.title, clinician: isBilling(t.clinician) ? t.clinician : '' }));
       const ledgerToday = (key) => ledger.has(key) && !existingClients.length;
       say(onStep, `SimplePractice already has ${existingClients.length} appointment${existingClients.length === 1 ? '' : 's'} on ${date} — checking each visit against them.`);
@@ -474,6 +546,12 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       group.splice(0, group.length, ...spreadSessions(group));
       group.forEach((appt, i) => { appt.time = staggeredTime(i, group.length); });
 
+      // Everyone under one provider: settle the whole day against the calendar first.
+      const keys = new Map();
+      const seenKeys = {};
+      for (const a of group) { const b = ledgerKey(a, 0); seenKeys[b] = (seenKeys[b] || 0) + 1; keys.set(a, ledgerKey(a, seenKeys[b])); }
+      const settled = shared ? shareOut(existingPool, group, (a) => keys.get(a), ledger) : new Map();
+
       const repeat = {};
       for (const appt of group) {
         const disc = appt.selfPay ? '' : String(appt.discipline || '').toLowerCase();
@@ -481,7 +559,13 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         repeat[base] = (repeat[base] || 0) + 1;
         const key = ledgerKey(appt, repeat[base]);
         const billing = appt.mainDoctor || '';
-        if (takeExisting(appt.patientName, disc === 'slp' || disc === 'ot' || disc === 'pt' ? disc : '', billing)) {
+        const verdict = settled.get(appt);
+        if (verdict && verdict.hold) {
+          result.failed += 1;
+          result.outcomes.push(outcome(appt, 'possible_duplicate', verdict.hold));
+          say(onStep, `⚠︎ Holding ${appt.patientName} (${appt.therapist}) on ${date} — ${verdict.hold}`); continue;
+        }
+        if (shared ? verdict === 'already' : takeExisting(appt.patientName, disc === 'slp' || disc === 'ot' || disc === 'pt' ? disc : '', billing)) {
           result.skipped += 1; result.outcomes.push(outcome(appt, 'already', 'already on the SimplePractice calendar'));
           say(onStep, `Skip ${appt.patientName} (${appt.therapist}) on ${date} — already booked`); continue;
         }
@@ -504,7 +588,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
           result.outcomes.push(outcome(appt, 'possible_duplicate', `“${entryTitle(stray)}” is already on ${entryClinician(stray)}'s column that day, which isn't this visit's billing provider (${billing}). It may be this visit under the wrong provider, so it wasn't booked. Check the calendar: move or delete that entry, then sync again, or book it by hand.`));
           say(onStep, `⚠︎ Holding ${appt.patientName} (${appt.therapist}) on ${date} — “${entryTitle(stray)}” is on ${entryClinician(stray)}'s column.`); continue;
         }
-        const similar = findLooseExisting(existingPool, appt.patientName, disc === 'slp' || disc === 'ot' || disc === 'pt' ? disc : '', billing);
+        const similar = findLooseExisting(existingPool, appt.patientName, disc === 'slp' || disc === 'ot' || disc === 'pt' ? disc : '', shared ? '' : billing);
         if (similar) {
           result.failed += 1;
           result.outcomes.push(outcome(appt, 'possible_duplicate', `“${similar}” is already on the calendar that day and looks like the same client, so it wasn't booked. If it's a different person, book it by hand.`));
@@ -537,7 +621,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       }
       // A visit cancelled CX>24 / Therapist CX that's still on the calendar (it
       // was added before the cancellation): the office deletes it.
-      for (const o of cancelledStillBooked(existingPool, cancelledByDate[date] || [])) {
+      for (const o of cancelledStillBooked(existingPool, cancelledByDate[date] || [], shared)) {
         result.outcomes.push(o);
         say(onStep, `⚠︎ ${visitLabel(o)} on ${date} — ${o.reason}`);
       }
@@ -576,4 +660,4 @@ function reportProblems(result, onStep) {
   }
 }
 
-module.exports = { runFullSync, readPfSchedule, expandDates, pfNavigateToDate, waitForDayRows, PROBLEM, REMINDER, takeExistingFrom, unmatchedReason, looseSameClient, ledgerKey, findLooseExisting, spreadSessions, strayEntry, sortCancellations, newClientReminders, cancelledStillBooked };
+module.exports = { shareOut, runFullSync, readPfSchedule, expandDates, pfNavigateToDate, waitForDayRows, PROBLEM, REMINDER, takeExistingFrom, unmatchedReason, looseSameClient, ledgerKey, findLooseExisting, spreadSessions, strayEntry, sortCancellations, newClientReminders, cancelledStillBooked };

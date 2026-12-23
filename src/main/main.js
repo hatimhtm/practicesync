@@ -203,6 +203,7 @@ async function performSync(trigger = 'manual', overrides = {}) {
     const result = await runSync({
       providers: settings.providers,
       mainDoctors: settings.mainDoctors,
+      singleBilling: settings.singleBilling,
       count: overrides.count || 6,
       dryRun,
       patientNames,
@@ -270,7 +271,7 @@ async function performWindowSync(trigger = 'manual') {
     const onStep = (text) => sendToRenderer('live-step', { text, at: nowISO() });
     const providers = (s.providers && s.providers.length) ? s.providers : DEMO_PROVIDERS;
     const mainDoctors = (s.mainDoctors && s.mainDoctors.length) ? s.mainDoctors : DEMO_MAIN_DOCTORS;
-    const res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, save: true, overrides: s.spFieldOverrides, onStep });
+    const res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, singleBilling: s.singleBilling, save: true, overrides: s.spFieldOverrides, onStep });
     res.at = nowISO();
     recordRunAlerts(res);
     store.save({ lastRun: res.at, lastResult: { ok: res.ok, at: res.at, mode: 'live', trigger, created: res.booked || 0, skipped: res.skipped || 0, failed: res.failed || 0, unmatched: res.unmatched || 0, error: res.error } });
@@ -836,7 +837,7 @@ function registerIpc() {
     const mainDoctors = (s.mainDoctors && s.mainDoctors.length) ? s.mainDoctors : DEMO_MAIN_DOCTORS;
     sendToRenderer('live-step', { text: `Starting sync for ${dates.join(', ')}…`, at: nowISO(), reset: true });
     const onStep = (text) => sendToRenderer('live-step', { text, at: nowISO() });
-    const res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, save: !!opts.save, overrides: s.spFieldOverrides, onStep });
+    const res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, singleBilling: s.singleBilling, save: !!opts.save, overrides: s.spFieldOverrides, onStep });
     res.at = nowISO();
     recordRunAlerts(res);
     sendToRenderer('run-finished', res);
