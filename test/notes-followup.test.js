@@ -217,6 +217,9 @@ const providers = [
   const off = m1.staff.map((p) => (p.name === 'Jane Doe' ? { ...p, enabled: false } : p));
   const m2 = nf.mergeStaff(off, [{ name: 'Jane Doe', role: 'PT', email: 'jane.new@example.com' }, { name: 'New Person', email: 'np@example.com' }]);
   check('importing again updates, keeps the off switch, adds only the new', m2.updated === 1 && m2.added === 1 && m2.staff.find((p) => p.name === 'Jane Doe').enabled === false && m2.staff.find((p) => p.name === 'Jane Doe').email === 'jane.new@example.com');
+  const m3 = nf.mergeStaff(off, [{ name: 'Jane Doe', email: 'jane.new@example.com' }, { name: 'Sam L.', email: 'SAM@example.com' }, { name: 'New Person', email: 'np@example.com' }]);
+  check('says who is on the list but not in the sheet, and still keeps them', m3.notInList.map((p) => p.name).join() === 'Heather Meehan' && m3.staff.length === 4 && !!m3.notInList[0].id);
+  check('nobody left out → nothing to ask about', nf.mergeStaff(off, inc).notInList.length === 0);
   check('a name written differently ("JR Meehan") finds the same person', nf.staffFor('JR Meehan', [{ name: 'JR Meehan', email: 'jr@x.com' }]).person.email === 'jr@x.com');
   const two = [{ name: 'Heather Meehan', email: 'a@x.com' }, { name: 'Heather Vines-Dubose', email: 'b@x.com' }];
   check('exact full names pick the right Heather', nf.staffFor('Heather Vines-Dubose', two).person.email === 'b@x.com');

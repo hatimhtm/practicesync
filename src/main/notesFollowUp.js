@@ -509,9 +509,11 @@ function parseStaffList(text) {
 }
 
 /** Add `incoming` people to `existing`: a person already there (same email, or same
- *  name) is updated — their on/off switch is kept — and anyone new is added, on. */
+ *  name) is updated — their on/off switch is kept — and anyone new is added, on.
+ *  `notInList` is whoever was already there but isn't in `incoming` (still kept). */
 function mergeStaff(existing, incoming, newId = () => `st_${Math.random().toString(36).slice(2, 10)}`) {
   const staff = (existing || []).map((p) => ({ ...p }));
+  const seen = new Set();
   let added = 0, updated = 0;
   for (const inc of incoming || []) {
     const email = String(inc.email || '').trim().toLowerCase();
@@ -519,14 +521,16 @@ function mergeStaff(existing, incoming, newId = () => `st_${Math.random().toStri
     if (hit) {
       if (email) hit.email = email;
       if (inc.role) hit.role = inc.role;
+      seen.add(hit);
       updated += 1;
     } else {
-      staff.push({ id: newId(), name: String(inc.name || '').trim(), role: inc.role || '', email, enabled: true });
+      const person = { id: newId(), name: String(inc.name || '').trim(), role: inc.role || '', email, enabled: true };
+      staff.push(person); seen.add(person);
       added += 1;
     }
   }
   staff.sort((a, b) => a.name.localeCompare(b.name));
-  return { staff, added, updated };
+  return { staff, added, updated, notInList: staff.filter((p) => !seen.has(p)) };
 }
 
 /** The staff member for a therapist (names compared loosely). Two people with the

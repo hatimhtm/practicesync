@@ -1507,7 +1507,7 @@ const nfImported = async (r) => {
   settings = await window.api.getSettings();
   await nfRefreshMatch();
   $('#nfImportText').value = ''; $('#nfImportPanel').classList.add('hidden');
-  toast(`Saved on this laptop: ${r.added} added, ${r.updated} updated${r.skipped ? `, ${r.skipped} skipped (no email)` : ''}.`);
+  toast(`Saved on this laptop: ${r.added} added, ${r.updated} updated${r.removed ? `, ${r.removed} removed` : ''}${r.skipped ? `, ${r.skipped} skipped (no email)` : ''}.`);
 };
 $('#nfImportGo').addEventListener('click', async () => nfImported(await window.api.staffImport($('#nfImportText').value)));
 $('#nfImportFile').addEventListener('click', async () => nfImported(await window.api.staffImportFile()));

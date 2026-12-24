@@ -500,7 +500,9 @@ async function checkNoteTimelines(context, page, list, step, providers = []) {
 async function sendNoteReminders(list, trigger = 'manual') {
   const s = store.load();
   const testMode = s.notesTestMode !== false;
-  const plan = notes.planReminders(list, { emails: s.therapistEmails || {}, staff: s.staff || [], testMode, testTo: s.notesTestTo || notes.DEFAULT_TEST_TO });
+  // The staff list decides: someone taken off it gets nothing, even if the older
+  // per-therapist list still has their email.
+  const plan = notes.planReminders(list, { emails: (s.staff || []).length ? {} : s.therapistEmails || {}, staff: s.staff || [], testMode, testTo: s.notesTestTo || notes.DEFAULT_TEST_TO });
   if (!plan.length) return { ok: true, sent: 0, skipped: 0 };
   const step = (text) => sendToRenderer('notes-step', { text, at: nowISO() });
   const log = [];
@@ -934,7 +936,24 @@ function registerIpc() {
     if (!incoming.length) return { ok: false, error: 'No email addresses found. Use one person per line: name, role, email.' };
     const merged = notes.mergeStaff(store.load().staff || [], incoming);
     store.save({ staff: merged.staff });
-    return { ok: true, added: merged.added, updated: merged.updated, skipped, staff: merged.staff };
+    return { ok: true, added: merged.added, updated: merged.updated, skipped, staff: merged.staff, notInList: merged.notInList };
+  };
+  // An uploaded sheet is usually the whole current staff: offer to take off anyone
+  // who isn't in it. Keeping them is the default; nothing is removed without a yes.
+  const importSheet = async (text) => {
+    const r = importStaff(text);
+    if (!r.ok || !r.notInList.length) return r;
+    const n = r.notInList.length;
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: [`Remove ${n}`, 'Keep them'], defaultId: 1, cancelId: 1,
+      message: `${n} ${n === 1 ? 'person on the staff list isn\'t' : 'people on the staff list aren\'t'} in this sheet. Remove ${n === 1 ? 'them' : `all ${n}`}?`,
+      detail: `${r.notInList.map((p) => p.name).join(', ')}\n\nAnyone removed gets no more reminders.`,
+    });
+    if (response !== 0) return r;
+    const gone = new Set(r.notInList.map((p) => p.id));
+    const staff = (store.load().staff || []).filter((p) => !gone.has(p.id));
+    store.save({ staff });
+    return { ...r, staff, removed: n };
   };
   ipcMain.handle('staff:import', (_e, { text }) => importStaff(text));
   ipcMain.handle('staff:importFile', async () => {
@@ -943,9 +962,9 @@ function registerIpc() {
     const file = r.filePaths[0];
     try {
       // An Excel sheet: read its first sheet; each row with an email is a person.
-      if (/\.xlsx$/i.test(file)) return importStaff(require('./xlsx').staffLinesFromRows(require('./xlsx').readFirstSheet(fs.readFileSync(file))));
+      if (/\.xlsx$/i.test(file)) return await importSheet(require('./xlsx').staffLinesFromRows(require('./xlsx').readFirstSheet(fs.readFileSync(file))));
       if (/\.xls$/i.test(file)) return { ok: false, error: 'That\'s an old Excel file (.xls). In Excel, use File → Save As → Excel Workbook (.xlsx), then upload that.' };
-      return importStaff(fs.readFileSync(file, 'utf8'));
+      return await importSheet(fs.readFileSync(file, 'utf8'));
     } catch (e) { return { ok: false, error: `Couldn't read that file: ${(e && e.message) || e}` }; }
   });
   ipcMain.handle('staff:match', (_e, names) => {
