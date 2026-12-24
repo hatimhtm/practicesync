@@ -93,9 +93,21 @@ function fakeCalendar({ start, view = 'day', tags = true, titleFmt, events = [] 
   check('month view → only that day counts', r.ok && r.titles.map((t) => t.title).join('|') === 'Jamie PT Rivera');
 
   p = fakeCalendar({ start: new Date(2026, 9, 28), view: 'day', tags: false, titleFmt: (ds) => `${MON[ds[0].getMonth()]} ${ds[0].getDate()}`, events });
-  check('no day tags + a heading without year → still arrives (going back)', await book.spNavigateToDate(p, target, say));
+  check('no day tags + a heading without year → still arrives (going back)', await book.spNavigateToDate(p, target, say, { now: new Date(2026, 9, 28) }));
   r = await book.spReadDay(p, target);
   check('…and reads the single day shown', r.ok && r.titles.map((t) => t.title).join('|') === 'Jamie PT Rivera');
+
+  // Hundreds of days: the pauses between clicks are cut short.
+  const real = global.setTimeout; const quick = async (f) => { global.setTimeout = (fn, ms, ...x) => real(fn, (ms || 0) / 400, ...x); try { return await f(); } finally { global.setTimeout = real; } };
+  const past = [{ iso: '2024-11-20', title: 'Jamie PT Rivera' }, { iso: '2026-11-20', title: 'Wrong Year' }, { iso: '2025-11-20', title: 'Wrong Year' }];
+  p = fakeCalendar({ start: new Date(2026, 11, 24), view: 'day', events: past });
+  check('two years back → arrives', await quick(() => book.spNavigateToDate(p, '11/20/2024', say)));
+  r = await book.spReadDay(p, '11/20/2024');
+  check('…on the right day', r.ok && r.titles.map((t) => t.title).join('|') === 'Jamie PT Rivera');
+  p = fakeCalendar({ start: new Date(2026, 11, 24), view: 'day', tags: false, titleFmt: (ds) => `${MON[ds[0].getMonth()]} ${ds[0].getDate()}`, events: past });
+  check('two years back, a heading without year → the right year, not the first Nov 20', await quick(() => book.spNavigateToDate(p, '11/20/2024', say, { now: new Date(2026, 11, 24) })));
+  r = await book.spReadDay(p, '11/20/2024');
+  check('…on the right day', r.ok && r.titles.map((t) => t.title).join('|') === 'Jamie PT Rivera');
 
   p = fakeCalendar({ start: new Date(2026, 9, 23), view: 'week', tags: false, titleFmt: (ds) => `${MON[ds[0].getMonth()]} ${ds[0].getDate()} – ${ds[6].getDate()}, ${ds[6].getFullYear()}`, events });
   check('week view with no day tags → refuses (can\'t tell the days apart)', !(await book.spNavigateToDate(p, target, say)));

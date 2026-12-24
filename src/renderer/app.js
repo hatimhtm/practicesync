@@ -1348,6 +1348,9 @@ const PCK_KIND = {
   cancelled_sp: ['Cancelled, still in SimplePractice', 'late'], look: ['Check by hand', 'due'], unseen: ['Not marked Seen, not in SimplePractice', 'due'],
   contracted: ['Contracted', 'unk'], cancelled: ['Cancelled', 'unk'],
 };
+const someDays = (l) => (l.length > 8 ? `${l.slice(0, 6).join(', ')} and ${l.length - 6} more days` : l.join(', '));
+// The year is shown when it isn't this one.
+const yearIfOld = (d) => (d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' });
 const pckFine = (r) => r.kind === 'both' || r.kind === 'contracted' || r.kind === 'cancelled';
 function renderPatient() {
   $('#pckNames').innerHTML = (settings.clientPayers || []).map((c) => `<option value="${escapeHtml(c.name)}"></option>`).join('');
@@ -1367,16 +1370,16 @@ function renderPatient() {
     : fix ? `${fix} difference${fix === 1 ? '' : 's'} to look at.` : holes ? 'Everything matches on the days that could be read.' : 'Everything matches.';
   const warn = [];
   if (c.similar && c.similar.length) warn.push(`<b>Similar names in these days:</b> ${c.similar.map((s) => `<button class="nf-chip" data-name="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join(' ')}`);
-  if (c.unreadPf.length) warn.push(`<b>Not checked:</b> Practice Fusion wouldn't open on ${c.unreadPf.join(', ')}. Press Read again.`);
-  if (c.unreadSp.length) warn.push(`<b>Not checked:</b> the SimplePractice calendar couldn't be read on ${c.unreadSp.join(', ')}. Press Read again.`);
-  if (c.emptyDays.length) warn.push(`<b>SimplePractice showed no appointments for anyone on ${c.emptyDays.join(', ')}.</b> Look at the calendar there before adding a visit on ${c.emptyDays.length === 1 ? 'that day' : 'those days'}.`);
+  if (c.unreadPf.length) warn.push(`<b>Not checked:</b> Practice Fusion wouldn't open on ${someDays(c.unreadPf)}. Press Read again to read just those.`);
+  if (c.unreadSp.length) warn.push(`<b>Not checked:</b> the SimplePractice calendar couldn't be read on ${someDays(c.unreadSp)}. Press Read again.`);
+  if (c.emptyDays.length) warn.push(`<b>SimplePractice showed no appointments for anyone on ${someDays(c.emptyDays)}.</b> Look at the calendar there before adding a visit on ${c.emptyDays.length === 1 ? 'that day' : 'those days'}.`);
   $('#pckWarn').innerHTML = warn.map((w) => `<div>${w}</div>`).join('');
   $('#pckWarn').classList.toggle('hidden', !warn.length);
   $$('#pckWarn [data-name]').forEach((b) => b.addEventListener('click', () => { $('#pckName').value = b.dataset.name; pckRun(false, c); }));
 
   $('#pckCard').classList.toggle('hidden', !c.rows.length);
   $$('#pckFilter button').forEach((b) => { b.classList.toggle('active', b.dataset.f === PCK.filter); b.textContent = b.dataset.f === 'fix' ? `Differences (${fix})` : `All (${c.rows.length})`; });
-  const day = (mdy) => new Date(mdy).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const day = (mdy) => new Date(mdy).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...yearIfOld(new Date(mdy)) });
   const shown = c.rows.filter((r) => PCK.filter === 'all' || !pckFine(r));
   $('#pckRows').innerHTML = shown.map((r) => {
     const [label, tone] = PCK_KIND[r.kind] || PCK_KIND.look;
@@ -1400,12 +1403,13 @@ $$('#pckFilter button').forEach((b) => b.addEventListener('click', () => { PCK.f
 function pckNote() {
   const a = $('#pckFrom').value, b = $('#pckTo').value;
   const days = a && b ? Math.round((new Date(b) - new Date(a)) / 86400000) + 1 : 0;
-  $('#pckNote').textContent = days > 92 ? 'Pick up to 92 days.' : days > 0 ? `The first check reads ${days === 1 ? 'this day' : `these ${days} days`} in both websites, so a long period takes a few minutes. For the next hour, other names in the same days come up without reading again.` : 'Pick a start date on or before the end date.';
-  $('#pckBtn').disabled = PCK.running || days <= 0 || days > 92;
+  $('#pckNote').textContent = days > 0 ? `The first check reads ${days === 1 ? 'this day' : `these ${days.toLocaleString()} days`} in both websites, so a long period takes a few minutes. For the next hour, other names in the same days come up much faster.` : 'Pick a start date on or before the end date.';
+  $('#pckBtn').disabled = PCK.running || days <= 0;
 }
 function pckPreset(p) {
   const t = new Date(); t.setHours(0, 0, 0, 0);
   let a = new Date(t), b = new Date(t);
+  if (p === '6m' || p === '12m') a = new Date(t.getFullYear(), t.getMonth() - parseInt(p, 10), t.getDate() + 1);
   if (p === '30' || p === '90') a.setDate(t.getDate() - Number(p) + 1);
   if (p === 'month') a.setDate(1);
   if (p === 'last') { a = new Date(t.getFullYear(), t.getMonth() - 1, 1); b = new Date(t.getFullYear(), t.getMonth(), 0); }
@@ -1445,7 +1449,7 @@ async function pckRun(fresh, same) {
 }
 $('#pckBtn').addEventListener('click', () => pckRun(false));
 $('#pckName').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('#pckBtn').disabled) pckRun(false); });
-$('#pckAgain').addEventListener('click', () => { const c = settings.patientCheck; $('#pckName').value = c.patientName; pckRun(true, c); });
+$('#pckAgain').addEventListener('click', () => { const c = settings.patientCheck; $('#pckName').value = c.patientName; pckRun(!(c.unreadPf.length || c.unreadSp.length), c); });
 $('#pckSend').addEventListener('click', async () => {
   const r = await window.api.patientToUnbilled([...PCK.picked]);
   if (!r || !r.ok) { toast((r && r.error) || 'That didn\'t work. Run the check again.'); return; }
@@ -1459,7 +1463,7 @@ $('#pckSend').addEventListener('click', async () => {
 /* ---------------------------- unbilled visits ---------------------------- */
 const UV = { running: '', picked: new Set(), at: '' };
 const uvOpen = (r) => r.status === 'missing' || r.status === 'failed';
-const uvDay = (mdy) => new Date(mdy).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+const uvDay = (mdy) => new Date(mdy).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...yearIfOld(new Date(mdy)) });
 const uvMain = (r) => `<b>${escapeHtml(r.patientName)}</b> · ${escapeHtml(r.therapist || 'no therapist')}${r.discipline ? ` (${escapeHtml(r.discipline)})` : ''}`;
 function renderUnbilled() {
   const u = settings.unbilled || null;

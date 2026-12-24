@@ -60,6 +60,7 @@ const context = { pages: () => [page], newPage: async () => page, close: async (
 login.loginPracticeFusion = async () => { opened += 1; return { ok: true }; };
 const spReport = src('spReport');
 spReport.readAttendance = async () => ({ ok: false, why: 'not in this test' });
+spReport.readFile = async () => ({ ok: false, why: 'no file in this test' });
 login.loginSimplePractice = async () => ({ ok: true });
 book.spNavigateToDate = async (_p, d, _s, o = {}) => { stays.push(d); return true; };
 book.spReadDay = async (_p, d) => (calendar[d] ? { ok: true, titles: calendar[d].map((x) => ({ ...x })) } : { ok: false, titles: [] });
@@ -95,7 +96,9 @@ const kinds = (rec, d) => rec.rows.filter((r) => r.date === d).map((r) => `${r.k
   check('days are read walking back from today', stays[0] === D7 && stays[stays.length - 1] === D2, stays);
 
   console.log('# the next name, without reading again');
-  days.at = Date.now();
+  const readNow = days; const kept = pc.absorb(pc.newDayCache(), readNow);
+  check('what a run read is kept, stamped with when', pc.covers(kept, DATES) && Date.now() - pc.readAt(kept, DATES) < 5000);
+  Object.assign(days, kept);
   check('these days are covered, others or an hour later aren\'t', pc.covers(days, DATES) && !pc.covers(days, ['11/01/2026']) && !pc.covers(days, DATES, Date.now() + pc.KEEP_MS + 1));
   const again = await run(R, { days, offline: true });
   check('same answer with no browser at all', opened === 0 && !stays.length && JSON.stringify(again.rec.rows) === JSON.stringify(rec.rows), again.res.error);
@@ -114,7 +117,10 @@ const kinds = (rec, d) => rec.rows.filter((r) => r.date === d).map((r) => `${r.k
   const live = await run(R, { days: d2 });
   check('opened (looked at only) → PT is booked, OT is missing', read === 1 && kinds(live.rec, D2) === 'both/PT missing/OT', kinds(live.rec, D2));
   const off = await run(R, { days: d2, offline: true });
-  check('with no browser it asks for one instead of guessing', off.res.needsBrowser === true);
+  check('what was found there is remembered: the same answer with no browser', !off.res.needsBrowser && read === 1 && JSON.stringify(off.rec.rows) === JSON.stringify(live.rec.rows), off.res.needsBrowser);
+  for (const t of d2.sp.get(D2).titles) delete t.therapy;
+  const ask = await run(R, { days: d2, offline: true });
+  check('never opened, and no browser → it asks for one instead of guessing', ask.res.needsBrowser === true);
 
   console.log('# a calendar that can\'t be read');
   calendar = freshCalendar(); delete calendar[D6]; delete calendar[D5];
@@ -133,10 +139,57 @@ const kinds = (rec, d) => rec.rows.filter((r) => r.date === d).map((r) => `${r.k
   const add = await sync.runFullSync({ secrets: { practiceFusion: {}, simplePractice: {} }, dates: [D2], providers: ROSTER, mainDoctors: MAINS, clientPayers: CLIENTS, singleBilling: { enabled: true, provider: CARYN, from: '' }, onStep: () => {}, only: new Set(sent.ids), save: true, context });
   check('and adding it from there books that one visit', booked.join() === R && ub.applyBooking(sent.record, add, sent.ids).rows[0].status === 'added', booked);
 
+  console.log('# a long period');
+  const span = (n) => Array.from({ length: n }, (_, i) => key(new Date(2026, 10, 7 - (n - 1) + i)));
+  const YEAR = span(400);
+  const old = YEAR[0]; // more than 200 days back: the day arrows used to give up there
+  SCHEDULE[old] = [row(R, PT)]; calendar = freshCalendar();
+  const paced = global.setTimeout; global.setTimeout = (fn, ms, ...x) => realTimeout(fn, (ms || 0) / 400, ...x); // hundreds of days
+  let asked = [], files = [], steps = [];
+  spReport.readFile = async (_p, ds) => { files.push(ds); return { ok: false, why: 'no file' }; };
+  spReport.readAttendance = async (_p, ds) => { asked.push(ds); return { ok: true, count: 0, byDate: new Map(ds.map((d) => [d, (calendar[d] || []).map((x) => ({ ...x }))])) }; };
+  const cache = pc.newDayCache();
+  const far = await run(R, { dates: YEAR, days: cache, onStep: (t) => steps.push(t) });
+  check('400 days: every one read, and the oldest visit found missing', far.res.ok && !far.res.error && !far.rec.unreadPf.length && cache.pf.size === 400 && kinds(far.rec, old) === 'missing/PT', [far.res.error, far.rec.unreadPf.length, kinds(far.rec, old)]);
+  check('the report is asked for as a file, a year at a time; without it, a month at a time, each day once', files.length === 2 && files.every((f) => f.length <= 366) && asked.every((a) => a.length <= 31) && asked.flat().length === 400 && new Set(asked.flat()).size === 400, asked.map((a) => a.length));
+  check('says how far it is and how long is left', steps.some((t) => /\(40 of 400, about \d+ minutes? left\)/.test(t)), steps[40]);
+  check('one old day alone is reached too', kinds((await run(R, { dates: [old], days: pc.newDayCache() })).rec, old) === 'missing/PT');
+
+  const part = pc.absorb(pc.newDayCache(), { pf: new Map([...cache.pf].slice(0, 390)), sp: new Map() });
+  let clicks = 0; const click = page.click; page.click = async (s) => { clicks += 1; return click(s); };
+  steps = [];
+  const more = pc.newDayCache(), had = pc.keptPf(part);
+  const rest = await run(R, { dates: YEAR, days: more, pfRows: had, onStep: (t) => steps.push(t) });
+  page.click = click;
+  check('after one that broke off, only the days left are read', steps.filter((t) => /^Reading Practice Fusion/.test(t)).length === 10 && JSON.stringify(rest.rec.rows) === JSON.stringify(far.rec.rows), steps.filter((t) => /^Reading Practice/.test(t)).length);
+  const at0 = Date.now() - 50 * 60e3; for (const d of part.pfAt.keys()) part.pfAt.set(d, at0);
+  pc.absorb(part, more, had);
+  check('days that weren\'t read again keep their own hour', part.pfAt.get(YEAR[399]) === at0 && part.pfAt.get(YEAR[0]) > at0 && !pc.covers(part, YEAR, Date.now() + 15 * 60e3) && pc.covers(part, YEAR));
+
+  let tries = 0; const bad31 = asked[2];
+  spReport.readAttendance = async (_p, ds) => { if (ds.includes(bad31[0])) { tries += 1; return { ok: false, why: 'x' }; } return { ok: true, count: 0, byDate: new Map(ds.map((d) => [d, []])) }; };
+  stays = [];
+  for (const d of bad31) calendar[d] = [];
+  const hole = await run(R, { dates: YEAR, days: pc.newDayCache(), pfRows: had });
+  check('a month the report fails for is tried again, then read from the calendar', tries === 2 && hole.res.ok && new Set(stays).size === 31 && stays.every((d) => bad31.includes(d)) && !hole.res.fromReport, [tries, new Set(stays).size]);
+  spReport.readAttendance = async () => ({ ok: false, why: 'x' });
+  const none2 = await run(R, { dates: YEAR, days: pc.newDayCache(), pfRows: had });
+  check('no report at all → stops and says so, not hours of calendar', none2.res.ok === false && /Attendance report/.test(none2.res.error) && !stays.length, none2.res.error);
+
+  spReport.readAttendance = async (_p, ds) => ({ ok: true, count: 0, byDate: new Map(ds.map((d) => [d, []])) });
+  const $ = page.$; page.$ = async (s) => (s === presets.PF.nav.dateHeading ? { textContent: async () => 'Sat, Nov 7, 2026' } : $(s));
+  const pg = global.setTimeout; global.setTimeout = (f) => realTimeout(f, 0);
+  const stop = await run(R, { dates: span(30), days: pc.newDayCache() });
+  global.setTimeout = pg; page.$ = $;
+  check('Practice Fusion stops moving → the days left are named as not checked, soon', stop.res.ok && stop.rec.unreadPf.length === 29 && !stop.rec.rows.some((r) => r.kind === 'missing'), stop.rec.unreadPf.length);
+
+  global.setTimeout = paced;
   console.log('# which days');
   const now = new Date(2026, 11, 24);
   check('90 days is fine, and stops at today', pc.periodDates('09/26/2026', '12/31/2026', now).dates.length === 90 && pc.periodDates('09/26/2026', '12/31/2026', now).dates[89] === '12/24/2026');
-  check('too long, too old, backwards, in the future → an error', [['09/10/2026', '12/24/2026'], ['06/01/2026', '06/05/2026'], ['12/05/2026', '12/01/2026'], ['12/26/2026', '12/27/2026']].every(([a, b]) => { const r = pc.periodDates(a, b, now); return !r.ok && r.error; }));
+  const years = pc.periodDates('01/01/2024', '12/24/2026', now);
+  check('any length, any time ago', years.ok && years.dates.length === 1089 && new Set(years.dates).size === 1089 && pc.periodDates('06/01/2021', '06/05/2021', now).dates.length === 5, years.error);
+  check('backwards, in the future, a year typed wrong → an error', [['12/05/2026', '12/01/2026'], ['12/26/2026', '12/27/2026'], ['12/01/0202', '12/24/2026']].every(([a, b]) => { const r = pc.periodDates(a, b, now); return !r.ok && r.error; }));
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

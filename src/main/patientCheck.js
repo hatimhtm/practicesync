@@ -11,23 +11,21 @@
 const { sameClient, PROBLEM } = require('./sync');
 const { normalizeName, isNonPatient } = require('./model');
 
-const MAX_DAYS = 92;       // per check
-const MAX_BACK_DAYS = 110; // the SimplePractice calendar is walked back a day at a time
+const FIRST_YEAR = 2005;   // Practice Fusion's first year: anything earlier is a typing slip
 const MOVED_DAYS = 3;      // a visit missing one day and extra within these days may be the same one
 
 const dayOf = (mdy) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(mdy || ''); return m ? new Date(+m[3], +m[1] - 1, +m[2]) : null; };
 const mdyOf = (d) => `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
 const daysApart = (a, b) => Math.round((dayOf(a) - dayOf(b)) / 86400000);
 
-/** start/end (MM/DD/YYYY) → every day up to today, or a reason why not. */
+/** start/end (MM/DD/YYYY) → every day up to today, however many, or a reason why not. */
 function periodDates(start, end, now = new Date()) {
   const a = dayOf(start), last = dayOf(end || start);
   if (!a || !last || last < a) return { ok: false, error: 'Pick a start date on or before the end date.' };
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   if (a > today) return { ok: false, error: 'Pick days up to today.' };
   const b = last > today ? today : last;
-  if (Math.round((b - a) / 86400000) + 1 > MAX_DAYS) return { ok: false, error: `Pick up to ${MAX_DAYS} days (about 3 months) at a time.` };
-  if (Math.round((today - a) / 86400000) > MAX_BACK_DAYS) return { ok: false, error: `Pick days within the last ${MAX_BACK_DAYS} days.` };
+  if (a.getFullYear() < FIRST_YEAR) return { ok: false, error: 'Check the year of the start date.' };
   const dates = [];
   for (const d = new Date(a); d <= b; d.setDate(d.getDate() + 1)) dates.push(mdyOf(d));
   return { ok: true, dates };
@@ -69,7 +67,7 @@ function compare(res, { patientName, start, end, at, readAt = '' }) {
   const visits = (res.visits || []).map((v, i) => {
     const [kind, o] = kindOf((res.outcomes || []).filter((x) => x.visitNo === i && x.status !== 'new_client'));
     return {
-      date: v.date, kind, id: o.bookKey || '', discipline: o.discipline || '', what: o.what || '', lateCancel: !!o.lateCancel, doubt: !!o.doubt,
+      date: v.date, kind, why: o.status || '', id: o.bookKey || '', discipline: o.discipline || '', what: o.what || '', lateCancel: !!o.lateCancel, doubt: !!o.doubt,
       pf: { patientName: v.patientName, time: v.time, therapist: o.therapist || v.doctorName, status: v.status, type: v.type },
       sp: null, note: kind === 'both' || kind === 'both_unseen' ? (/^this app booked/.test(o.reason) ? 'This app booked it earlier, but it isn\'t under this name and day in SimplePractice now.' : '') : [o.reason, ...(o.warnings || [])].filter(Boolean).join(' · '),
     };
@@ -135,9 +133,24 @@ function similarNames(days, dates, name) {
 }
 
 /** Days already read (by this page or Unbilled Visits), so the next name needs no new
- *  reading. Kept in memory only, for an hour, and dropped as soon as anything is booked. */
+ *  reading, and a longer period only needs the days it adds. Kept in memory only, each day
+ *  for an hour; what SimplePractice showed is dropped as soon as anything is booked.
+ *  `report`: Practice Fusion days known from its report only, not from the schedule. */
 const KEEP_MS = 60 * 60e3;
-function newDayCache() { return { pf: new Map(), sp: new Map(), at: 0 }; }
-function covers(days, dates, now = Date.now()) { return !!days.at && now - days.at < KEEP_MS && dates.every((d) => days.pf.has(d) && days.sp.has(d)); }
+function newDayCache() { return { pf: new Map(), sp: new Map(), pfAt: new Map(), spAt: new Map(), report: new Set(), known: new Set() }; }
+const recent = (at, d, now) => now - (at.get(d) || 0) < KEEP_MS;
+function keptSp(days, now = Date.now()) { return new Map([...days.sp].filter(([d]) => recent(days.spAt, d, now))); }
+/** The Practice Fusion days that needn't be read again. `schedule`: only those read from the
+ *  schedule itself (what is booked from). */
+function keptPf(days, { schedule = false, now = Date.now() } = {}) { return new Map([...days.pf].filter(([d]) => recent(days.pfAt, d, now) && !(schedule && days.report.has(d)))); }
+function covers(days, dates, now = Date.now()) { const pf = keptPf(days, { now }), sp = keptSp(days, now); return dates.every((d) => pf.has(d) && sp.has(d)); }
+/** Add what a run read, even one that broke off. `reused`: days it was given, not read now. */
+function absorb(days, read, reused = new Map(), now = Date.now()) {
+  for (const [d, v] of read.pf) if (!reused.has(d)) { days.pf.set(d, v); days.pfAt.set(d, now); if (read.report && read.report.has(d)) days.report.add(d); else days.report.delete(d); }
+  for (const [d, v] of read.sp) { days.sp.set(d, v); days.spAt.set(d, now); }
+  return days;
+}
+/** When the oldest of these days was read. */
+function readAt(days, dates) { return Math.min(...dates.map((d) => Math.min(days.pfAt.get(d) || Infinity, days.spAt.get(d) || Infinity)).filter(Number.isFinite), Date.now()); }
 
-module.exports = { MAX_DAYS, KINDS, periodDates, compare, similarNames, newDayCache, covers, KEEP_MS };
+module.exports = { KINDS, periodDates, compare, similarNames, newDayCache, covers, keptPf, keptSp, absorb, readAt, KEEP_MS };

@@ -66,15 +66,17 @@ async function visible(page, sel) {
 }
 
 /* Wait (up to timeoutMs) for ANY of the candidate selectors to be present +
- * visible, and return the one that matched (or null). Handles both page
+ * visible, and return the one that matched (or null, also as soon as `enough`
+ * says there's no need to wait). Handles both page
  * variants and the Ember app rendering the form a beat after navigation. */
-async function firstSelector(page, candidates, timeoutMs = 12000) {
+async function firstSelector(page, candidates, timeoutMs = 12000, enough = null) {
   const list = Array.isArray(candidates) ? candidates : [candidates];
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     for (const s of list) {
       try { const el = await page.$(s); if (el && await el.isVisible().catch(() => false)) return s; } catch {}
     }
+    if (enough && (await enough())) return null;
     await sleep(300);
   }
   return null;
@@ -157,7 +159,9 @@ async function loginSimplePractice(page, creds, { onStep, maxWaitMs = 90 * 1000,
   await dismissPopups(page);
 
   await sleep(1200);
-  const eSel = await firstSelector(page, SP.login.email, 8000);
+  // The calendar itself, with its date, is only there when signed in: no need to wait for a form.
+  const onCalendar = async () => /secure\.simplepractice\.com\/calendar/.test(page.url()) && (await visible(page, SP.calendar.title)) && /\d/.test((await page.textContent(SP.calendar.title, { timeout: 500 }).catch(() => '')) || '');
+  const eSel = await firstSelector(page, SP.login.email, 8000, onCalendar);
   if (/secure\.simplepractice\.com\/calendar/.test(page.url()) && !eSel) {
     say(onStep, 'Already signed in to SimplePractice.'); return { ok: true };
   }
@@ -181,4 +185,30 @@ async function loginSimplePractice(page, creds, { onStep, maxWaitMs = 90 * 1000,
   return { ok: false, error: 'Timed out waiting for SimplePractice sign-in.' };
 }
 
-module.exports = { loginPracticeFusion, loginSimplePractice, dismissPopups };
+/** Extra Practice Fusion tabs that share the signed-in session (several charts
+ *  at once). A tab only counts once it shows the signed-in schedule; one that
+ *  lands on the login page is closed, and no more are tried — the run goes on in
+ *  the signed-in tab instead of waiting on a login screen. */
+const PF_SIGNED_OUT = /#\/login|securitycheck/i;
+async function extraPfTabs(context, page, count, step) {
+  const tabs = [];
+  for (let i = 0; i < count; i++) {
+    // Opened FROM the signed-in tab (like a click), so the new tab carries its
+    // sign-in — a blank new tab lands on Practice Fusion's login page.
+    const popup = page.waitForEvent('popup', { timeout: 8000 }).catch(() => null);
+    await page.evaluate((u) => { window.open(u, '_blank'); }, presets.PF.scheduleUrl).catch(() => {});
+    const t = (await popup) || (await context.newPage().catch(() => null));
+    if (!t) break;
+    if (!/#\/PF\//.test(t.url())) await t.goto(presets.PF.scheduleUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    const ok = await t.waitForSelector(presets.PF.nav.dateHeading, { timeout: 15000 }).then(() => true).catch(() => false);
+    if (!ok || PF_SIGNED_OUT.test(t.url())) {
+      await t.close().catch(() => {});
+      step('  Extra tabs aren\'t signed in to Practice Fusion — continuing in one tab.');
+      break;
+    }
+    tabs.push(t);
+  }
+  return tabs;
+}
+
+module.exports = { loginPracticeFusion, loginSimplePractice, dismissPopups, extraPfTabs, PF_SIGNED_OUT };

@@ -16,6 +16,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const REPORT = `${new URL(presets.SP.calendarUrl).origin}/reports/client-attendance`;
 const iso = (mdy) => `${mdy.slice(6)}-${mdy.slice(0, 2)}-${mdy.slice(3, 5)}`;
 const timing = { loadMs: 45000, step: 400, csvMs: 120000, againMs: 6000 };
+/** Nothing more to wait for once the window is closed. */
+const stillOpen = (page) => { if (typeof page.isClosed === 'function' && page.isClosed()) throw new Error('The page has been closed'); };
 
 /** In the page: the report's rows, its own total, and its pager. */
 function readTable() {
@@ -83,6 +85,7 @@ async function settled(page, { not = null, ms = timing.loadMs } = {}) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     await sleep(timing.step);
+    stillOpen(page);
     const r = await page.evaluate(readTable).catch(() => null);
     const ok = r && r.table && !r.busy && (r.rows.length || r.total === 0) && (not == null || r.sig !== not);
     if (ok && last === `${r.total}\n${r.sig}`) return r;
@@ -151,6 +154,7 @@ async function downloadCsv(page) {
   try {
     const end = Date.now() + timing.csvMs;
     while (text == null && Date.now() < end) {
+      stillOpen(page);
       if (!(await press(page, /^\s*(manage report|export)\s*$/i))) return null;
       await sleep(600);
       if (!(await press(page, /^\s*download (as )?csv\s*$/i))) { await page.keyboard.press('Escape').catch(() => {}); return null; }
@@ -194,11 +198,46 @@ function complete(rows, total, dates) {
   return { ok: true, byDate, count: total };
 }
 
+async function openReport(page, dates) {
+  const days = dates.map(iso).sort();
+  await page.goto(`${REPORT}?startsAt=${days[0]}&endsAt=${days[days.length - 1]}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+  return settled(page);
+}
+
+/** The same, from the report's own file: a year has far too many pages to turn. */
+async function readFile(page, dates) {
+  const now = await openReport(page, dates);
+  if (!now) return { ok: false, why: 'the report didn\'t load' };
+  if (now.total === now.rows.length) return complete(now.rows, now.total, dates);
+  const file = fromCsv(await downloadCsv(page).catch(() => null));
+  return file ? complete(file.rows, file.total, dates) : { ok: false, why: 'its file didn\'t come' };
+}
+
+/**
+ * Any period: up to a month on screen, a longer one as a file, a year at a time. A year whose
+ * file doesn't come is read a month at a time on screen, each tried twice. → { byDate, count,
+ * why }: the days in `byDate` were read whole, the others not at all.
+ */
+async function readPeriod(page, dates, { onStep = () => {} } = {}) {
+  const me = module.exports;
+  const byDate = new Map();
+  let count = 0, why = '', failed = 0;
+  const take = (r) => { if (!r.ok) { why = r.why; return false; } count += r.count; for (const [d, l] of r.byDate) byDate.set(d, l); return true; };
+  if (periods(dates).length <= 1) { take(await me.readAttendance(page, dates)); return { byDate, count, why }; }
+  for (const year of periods(dates, 366)) {
+    onStep(`  Attendance report, ${year[0]} to ${year[year.length - 1]}…`);
+    if (take(await me.readFile(page, year))) continue;
+    for (const month of periods(year)) {
+      if (failed >= 2) break; // twice in a row: the report isn't working today
+      onStep(`  Attendance report, ${month[0]} to ${month[month.length - 1]}…`);
+      failed = take(await me.readAttendance(page, month)) || take(await me.readAttendance(page, month)) ? 0 : failed + 1;
+    }
+  }
+  return { byDate, count, why };
+}
+
 async function readOnScreen(page, dates) {
-  const days = dates.slice().sort((a, b) => iso(a).localeCompare(iso(b)));
-  const from = days[0], to = days[days.length - 1];
-  await page.goto(`${REPORT}?startsAt=${iso(from)}&endsAt=${iso(to)}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
-  let now = await settled(page);
+  let now = await openReport(page, dates);
   if (!now) return { ok: false, why: 'the report didn\'t load' };
   const size = await page.evaluate(markPageSize).catch(() => '');
   if (size && now.total !== now.rows.length) {
@@ -219,6 +258,17 @@ async function readOnScreen(page, dates) {
   return complete(rows, total, dates);
 }
 
+/** Days → groups to ask the report for, newest first, none spanning more than `span` days. */
+function periods(dates, span = 31) {
+  const num = (d) => Math.round(Date.UTC(+d.slice(6), +d.slice(0, 2) - 1, +d.slice(3, 5)) / 86400000);
+  const out = [];
+  for (const d of dates.slice().sort((a, b) => num(b) - num(a))) {
+    const last = out[out.length - 1];
+    if (last && num(last[last.length - 1]) - num(d) < span) last.unshift(d); else out.push([d]);
+  }
+  return out;
+}
+
 /** Two lists of one day's appointments → everything either one shows, nothing twice. */
 function mergeTitles(a, b) {
   const plain = (t) => String(t.title).normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).sort().join(' ');
@@ -227,4 +277,4 @@ function mergeTitles(a, b) {
   return [...a, ...rest];
 }
 
-module.exports = { fromCsv, readAttendance, mergeTitles, readTable, timing, REPORT };
+module.exports = { stillOpen, fromCsv, parseCsv, readAttendance, readFile, readPeriod, periods, mergeTitles, readTable, timing, REPORT };

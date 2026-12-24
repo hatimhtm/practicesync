@@ -23,7 +23,7 @@ const { teach, runSiteDemo } = liveEngine;
 const { runFullSync, readPfSchedule, expandDates, pfNavigateToDate, waitForDayRows, PROBLEM, REMINDER } = require('./sync');
 const chartReview = require('./chartReview');
 const presets = require('./presets');
-const { loginSimplePractice, loginPracticeFusion, dismissPopups } = require('./login');
+const { loginSimplePractice, loginPracticeFusion, dismissPopups, extraPfTabs, PF_SIGNED_OUT } = require('./login');
 const { startSheetServer } = require('./demoSheet');
 const recorder = require('./recorder');
 const { Scheduler } = require('./scheduler');
@@ -32,6 +32,7 @@ const mailer = require('./mailer');
 const notes = require('./notesFollowUp');
 const unbilled = require('./unbilled');
 const patientCheck = require('./patientCheck');
+const patientRun = require('./patientRun');
 
 let mainWindow = null;
 let tray = null;
@@ -262,6 +263,8 @@ async function performSync(trigger = 'manual', overrides = {}) {
  */
 function mdy(d) { return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`; }
 async function performWindowSync(trigger = 'manual') {
+  // A long Patient Check mustn't cost the day its automatic sync: that one waits its turn.
+  while (unbilledRunning && trigger === 'schedule') await new Promise((r) => setTimeout(r, 15000));
   if (unbilledRunning) { const r = { ok: false, error: BUSY, at: nowISO() }; sendToRenderer('run-finished', r); return r; }
   syncRunning = true;
   daysRead = patientCheck.newDayCache();
@@ -344,32 +347,6 @@ async function performNotesCheck({ dates, send = false, trigger = 'manual' }) {
     if (context) { try { await context.close(); } catch {} }
     sendToRenderer('notes-finished', {});
   }
-}
-
-/** Extra Practice Fusion tabs that share the signed-in session (several charts
- *  at once). A tab only counts once it shows the signed-in schedule; one that
- *  lands on the login page is closed, and no more are tried — the run goes on in
- *  the signed-in tab instead of waiting on a login screen. */
-const PF_SIGNED_OUT = /#\/login|securitycheck/i;
-async function extraPfTabs(context, page, count, step) {
-  const tabs = [];
-  for (let i = 0; i < count; i++) {
-    // Opened FROM the signed-in tab (like a click), so the new tab carries its
-    // sign-in — a blank new tab lands on Practice Fusion's login page.
-    const popup = page.waitForEvent('popup', { timeout: 8000 }).catch(() => null);
-    await page.evaluate((u) => { window.open(u, '_blank'); }, presets.PF.scheduleUrl).catch(() => {});
-    const t = (await popup) || (await context.newPage().catch(() => null));
-    if (!t) break;
-    if (!/#\/PF\//.test(t.url())) await t.goto(presets.PF.scheduleUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
-    const ok = await t.waitForSelector(presets.PF.nav.dateHeading, { timeout: 15000 }).then(() => true).catch(() => false);
-    if (!ok || PF_SIGNED_OUT.test(t.url())) {
-      await t.close().catch(() => {});
-      step('  Extra tabs aren\'t signed in to Practice Fusion — continuing in one tab.');
-      break;
-    }
-    tabs.push(t);
-  }
-  return tabs;
 }
 
 /** Back to the Practice Fusion schedule, on `date`, with its rows loaded. */
@@ -934,18 +911,18 @@ function registerIpc() {
   });
   // UNBILLED VISITS — visits that happened but aren't in SimplePractice: find them
   // (books nothing), then add the ones the office picks, through the sync itself.
-  const unbilledRun = async (title, opts, channel = 'unbilled-step') => {
+  const unbilledRun = async (title, opts, channel = 'unbilled-step', go = runFullSync) => {
     if (unbilledRunning || syncRunning || notesRunning || chartReviewRunning || scheduler.isRunning) return { ok: false, error: BUSY };
     const s = store.load();
     const creds = store.getCreds();
     if (!creds.practiceFusion.password || !creds.simplePractice.password) return { ok: false, error: 'Add your Practice Fusion and SimplePractice logins first (Connection).' };
     unbilledRunning = true;
     // Booking changes SimplePractice, not Practice Fusion: what was read there is kept.
-    if (opts.save) daysRead = { ...patientCheck.newDayCache(), pf: daysRead.pf, at: daysRead.at };
+    if (opts.save) daysRead = { ...daysRead, sp: new Map(), spAt: new Map() };
     const onStep = (text) => sendToRenderer(channel, { text, at: nowISO() });
     sendToRenderer(channel, { text: title, at: nowISO(), reset: true });
     try {
-      return await runFullSync({
+      return await go({
         secrets: creds, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], singleBilling: s.singleBilling, overrides: s.spFieldOverrides,
         providers: (s.providers && s.providers.length) ? s.providers : DEMO_PROVIDERS,
         mainDoctors: (s.mainDoctors && s.mainDoctors.length) ? s.mainDoctors : DEMO_MAIN_DOCTORS,
@@ -961,16 +938,9 @@ function registerIpc() {
     if (!name) return { ok: false, error: 'Type the patient\'s name.' };
     const d = patientCheck.periodDates(opts.start, opts.end);
     if (!d.ok) return d;
-    const run = { dates: d.dates, findOnly: true, save: false, patient: name };
-    let res = null;
-    if (!opts.fresh && patientCheck.covers(daysRead, d.dates)) res = await unbilledRun(`Looking up ${name}…`, { ...run, days: daysRead, offline: true }, 'patient-step');
-    if (!res || res.needsBrowser) {
-      const days = patientCheck.newDayCache();
-      res = await unbilledRun(`Checking ${name}, ${d.dates[0]} to ${d.dates[d.dates.length - 1]}…`, { ...run, days }, 'patient-step');
-      if (res.ok && !res.error) { days.at = Date.now(); daysRead = days; }
-    }
-    if (!res.ok || res.error) return { ok: false, error: res.error || 'The check stopped.' };
-    const record = patientCheck.compare(res, { patientName: name, start: d.dates[0], end: d.dates[d.dates.length - 1], at: nowISO(), readAt: new Date(daysRead.at).toISOString() });
+    const r = await unbilledRun(`Checking ${name}, ${d.dates[0]} to ${d.dates[d.dates.length - 1]}…`, { name, dates: d.dates, fresh: !!opts.fresh, cache: daysRead, moreTabs: extraPfTabs }, 'patient-step', patientRun.run);
+    if (!r.ok) return r;
+    const record = patientCheck.compare(r.res, { patientName: name, start: d.dates[0], end: d.dates[d.dates.length - 1], at: nowISO(), readAt: new Date(patientCheck.readAt(daysRead, d.dates)).toISOString() });
     record.similar = patientCheck.similarNames(daysRead, d.dates, name);
     store.save({ patientCheck: record });
     return { ok: true };
@@ -989,9 +959,9 @@ function registerIpc() {
     if (!d.ok) return d;
     const days = patientCheck.newDayCache();
     const res = await unbilledRun(`Looking for unbilled visits, ${d.dates[0]} → ${d.dates[d.dates.length - 1]}…`, { dates: d.dates, findOnly: true, save: false, days });
+    patientCheck.absorb(daysRead, days);
     // A run that broke off part-way isn't a result: "nothing missing" would be wrong.
     if (!res.ok || res.error) return { ok: false, error: res.error || 'The check stopped.' };
-    days.at = Date.now(); daysRead = days;
     const record = unbilled.summarize(res, { start: d.dates[0], end: d.dates[d.dates.length - 1], at: nowISO() }, { prev: store.load().unbilled, removed: store.load().unbilledRemoved || [] });
     store.save({ unbilled: record });
     const count = record.rows.filter((r) => r.status === 'missing').length;
@@ -1026,7 +996,7 @@ function registerIpc() {
     const iso = (d) => `${d.slice(6)}${d.slice(0, 2)}${d.slice(3, 5)}`;
     const dates = [...new Set(rows.map((r) => r.date))].sort((a, b) => iso(a).localeCompare(iso(b)));
     const extras = rows.filter((r) => r.manual).map((r) => ({ id: r.id, date: r.date, patientName: r.patientName, therapist: r.therapist }));
-    const res = await unbilledRun(`Adding ${rows.length} visit${rows.length === 1 ? '' : 's'} to SimplePractice…`, { dates, only: new Set(keys), extras, save: true, pfRows: Date.now() - daysRead.at < patientCheck.KEEP_MS ? daysRead.pf : null });
+    const res = await unbilledRun(`Adding ${rows.length} visit${rows.length === 1 ? '' : 's'} to SimplePractice…`, { dates, only: new Set(keys), extras, save: true, pfRows: patientCheck.keptPf(daysRead, { schedule: true }) });
     if (!res.outcomes) return { ok: false, error: res.error || 'Nothing was added.' };
     const outcomes = unbilled.pickedOutcomes(res, keys);
     recordRunAlerts({ outcomes });

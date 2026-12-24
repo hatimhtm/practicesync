@@ -808,7 +808,16 @@ async function visibleCalendarDays(page) {
  * the day is on screen; if it can't get there, says what SimplePractice showed.
  * `away` (with `stay`): leave the day and come back, so its appointments load again.
  */
-async function spNavigateToDate(page, date, onStep, { stay = false, away = false } = {}) {
+/** A heading's days. One without a year ("Oct 26") is the year closest to where the
+ *  calendar was just before: guessing the wanted year would stop on the wrong day. */
+function headingDays(title, near) {
+  if (/\b\d{4}\b/.test(title)) return parseCalTitle(title);
+  return [-1, 0, 1].map((n) => parseCalTitle(title, near.getFullYear() + n)).filter(Boolean)
+    .sort((a, b) => Math.abs(a.start - near) - Math.abs(b.start - near))[0] || null;
+}
+const calendarAt = new WeakMap(); // page → the day its calendar was last brought to
+
+async function spNavigateToDate(page, date, onStep, { stay = false, away = false, now = new Date() } = {}) {
   const C = presets.SP.calendar;
   const want = targetDay(date);
   if (!want) return false;
@@ -824,25 +833,33 @@ async function spNavigateToDate(page, date, onStep, { stay = false, away = false
   if (here && away) { await page.click(C.nextDay, { timeout: 4000 }).catch(() => {}); await sleep(600); }
   let lastTitle = '';
   let unreadable = 0;
-  for (let i = 0; i < 120; i++) {
+  let near = (here && calendarAt.get(page)) || now;
+  // However far the day is: only 120 tries that bring it no closer end the walk.
+  let nearest = Infinity;
+  const closer = (from, to) => { const gap = want < from ? from - want : want - to; if (gap < nearest) { nearest = gap; return true; } return false; };
+  const arrived = () => { calendarAt.set(page, want); say(onStep, `SimplePractice calendar on ${toMDY(date)} ✓`); return true; };
+  for (let stuck = 0; stuck < 120; stuck++) {
     const el = await page.$(C.title);
     lastTitle = el ? ((await el.textContent().catch(() => '')) || '').trim() : '';
     const days = await visibleCalendarDays(page);
     let dir = 0;
     if (days.length) {
-      if (days.includes(wantIso)) { say(onStep, `SimplePractice calendar on ${toMDY(date)} ✓`); return true; }
+      if (days.includes(wantIso)) return arrived();
       dir = wantIso < days[0] ? -1 : 1;
+      if (closer(targetDay(days[0]), targetDay(days[days.length - 1]))) stuck = 0;
     } else {
-      const r = parseCalTitle(lastTitle, want.getFullYear());
+      const r = headingDays(lastTitle, near);
       if (!r) {
         if (++unreadable > 40) break; // ~15 s of a title we can't read
         await sleep(350); continue;
       }
       if (want >= r.start && want <= r.end) {
-        if (+r.start === +r.end) { say(onStep, `SimplePractice calendar on ${toMDY(date)} ✓`); return true; }
+        if (+r.start === +r.end) return arrived();
         break; // a multi-day view with no day tags — can't isolate the day safely
       }
       dir = want < r.start ? -1 : 1;
+      near = r.start;
+      if (closer(r.start, r.end)) stuck = 0;
     }
     const btn = dir > 0 ? C.nextDay : C.prevDay;
     glide(page, btn);

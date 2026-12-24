@@ -19,6 +19,8 @@ const PF = {
   // dedicated profile keeps the session.
   loginUrl: 'https://static.practicefusion.com/apps/ehr/index.html#/login',
   scheduleUrl: 'https://static.practicefusion.com/apps/ehr/index.html#/PF/schedule/scheduler/agenda',
+  // Reports → Appointment & eligibility report: a whole period in one file.
+  appointmentsUrl: 'https://static.practicefusion.com/apps/ehr/index.html#/PF/reporting/practice/appointments',
   // The "security check" (phone 2FA) page — the app pauses here for the user.
   twoFactorUrlMatch: '/login/securitycheck',
   // Practice Fusion serves more than one login-page variant, so each field lists
