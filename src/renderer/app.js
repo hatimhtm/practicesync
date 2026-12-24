@@ -1478,10 +1478,16 @@ function renderNotes() {
 
   // Sent
   const log = settings.notesEmailLog || [];
-  $('#nfLogList').innerHTML = log.length ? log.slice(0, 120).map((l) => `
+  $('#nfLogList').innerHTML = log.length ? log.slice(0, 120).map((l) => {
+    // A short badge on the right; the addresses (or the reason) go under the name, where they can wrap.
+    const badge = l.skipped ? '<span class="nf-badge unk">Skipped</span>' : l.ok ? `<span class="nf-badge ok">${l.test ? 'Test sent' : 'Sent'}</span>` : '<span class="nf-badge late">Not sent</span>';
+    const detail = l.skipped ? 'Switched off on the staff list' : l.ok ? `To ${escapeHtml(l.to)}${l.cc ? `<br>Cc ${escapeHtml(l.cc)}` : ''}` : escapeHtml(l.error || 'No reason given');
+    return `
     <div class="nf-row nf-log"><span class="nf-when">${fmtTime(l.at)}</span>
-      <span class="nf-client">${escapeHtml(l.therapist)} <span class="muted">· ${l.count} note${l.count === 1 ? '' : 's'}${l.overdue ? `, ${l.overdue} overdue` : ''}${l.trigger === 'daily' ? ' · daily' : ''}</span></span>
-      ${l.skipped ? '<span class="nf-badge unk">Skipped — switched off</span>' : l.ok ? `<span class="nf-badge ok">${l.test ? 'Test → ' : 'Sent → '}${escapeHtml(l.to)}${l.cc ? ` · cc ${escapeHtml(l.cc)}` : ''}</span>` : `<span class="nf-badge late">${escapeHtml(l.error || 'Not sent')}</span>`}</div>`).join('')
+      <div class="nf-log-main"><span class="nf-client">${escapeHtml(l.therapist || 'Unknown therapist')}</span> <span class="muted">· ${l.count} note${l.count === 1 ? '' : 's'}${l.overdue ? `, ${l.overdue} overdue` : ''}${l.trigger === 'daily' ? ' · daily' : ''}</span>
+        <div class="nf-log-detail">${detail}</div></div>
+      ${badge}</div>`;
+  }).join('')
     : '<div class="client-empty"><strong>No reminders sent yet</strong></div>';
 }
 $$('#nfTabs button').forEach((b) => b.addEventListener('click', () => { NF.tab = b.dataset.tab; renderNotes(); }));

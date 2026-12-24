@@ -693,6 +693,10 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
 .nf-badge.ok { background: rgba(47, 122, 78, 0.14); color: var(--good); }
 .nf-badge.unk { background: var(--bg-2); color: var(--muted); }
 .nf-noemail { color: var(--bad); }
+.nf-log { grid-template-columns: 150px minmax(0, 1fr) auto; padding: 10px 8px; }
+.nf-log + .nf-log { border-top: 1px solid var(--line); border-radius: 0; }
+.nf-log-main { min-width: 0; }
+.nf-log-detail { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .nf-test { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 6px; }
 .nf-test input[type="text"] { flex: 1 1 240px; }
 .nf-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13.5px; cursor: pointer; }
@@ -703,6 +707,7 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
 .nf-email input:focus, .nf-test input:focus { border-color: var(--accent); }
 @media (max-width: 720px) {
   .nf-row { grid-template-columns: 1fr auto; }
+  .nf-log { grid-template-columns: minmax(0, 1fr) auto; }
   .nf-when { grid-column: 1 / -1; }
 }
 .nf-prog-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
