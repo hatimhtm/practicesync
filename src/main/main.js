@@ -30,6 +30,7 @@ const { Scheduler } = require('./scheduler');
 const updater = require('./updater');
 const mailer = require('./mailer');
 const notes = require('./notesFollowUp');
+const unbilled = require('./unbilled');
 
 let mainWindow = null;
 let tray = null;
@@ -37,6 +38,9 @@ const scheduler = new Scheduler();
 // Practice Fusion runs share one Chrome profile, so only one opens it at a time.
 let chartReviewRunning = false;
 let notesRunning = false;
+let syncRunning = false;
+let unbilledRunning = false;
+const BUSY = 'Another run is using Practice Fusion or SimplePractice. Try again when it finishes.';
 const APP_NAME = 'Hope Billing Assistant'; // display name (see INTERNAL_NAME above)
 
 function nowISO() { return new Date().toISOString(); }
@@ -256,6 +260,8 @@ async function performSync(trigger = 'manual', overrides = {}) {
  */
 function mdy(d) { return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`; }
 async function performWindowSync(trigger = 'manual') {
+  if (unbilledRunning) { const r = { ok: false, error: BUSY, at: nowISO() }; sendToRenderer('run-finished', r); return r; }
+  syncRunning = true;
   try {
     const s = store.load();
     const creds = store.getCreds();
@@ -283,7 +289,7 @@ async function performWindowSync(trigger = 'manual') {
   } catch (err) {
     const r = { ok: false, error: 'Something went wrong during the sync. Please try again.', at: nowISO() };
     sendToRenderer('run-finished', r); return r;
-  }
+  } finally { syncRunning = false; }
 }
 
 /* ---------------------------- notes follow-up ---------------------------- */
@@ -294,7 +300,7 @@ async function performWindowSync(trigger = 'manual') {
  */
 async function performNotesCheck({ dates, send = false, trigger = 'manual' }) {
   if (notesRunning) return { ok: false, error: 'A notes check is already running.' };
-  if (chartReviewRunning || scheduler.isRunning) return { ok: false, error: 'Practice Fusion is busy with another run — try again when it finishes.', busy: true };
+  if (chartReviewRunning || scheduler.isRunning || unbilledRunning) return { ok: false, error: 'Practice Fusion is busy with another run — try again when it finishes.', busy: true };
   const creds = store.getCreds();
   if (!creds.practiceFusion.password) return { ok: false, error: 'Add your Practice Fusion login first (Connection).' };
   notesRunning = true;
@@ -845,11 +851,15 @@ function registerIpc() {
     }
     const dates = expandDates(opts.start, opts.end || opts.start);
     if (!dates.length) return { ok: false, error: 'Pick a date (or a start–end range) first.' };
+    if (unbilledRunning) return { ok: false, error: BUSY };
     const providers = (s.providers && s.providers.length) ? s.providers : DEMO_PROVIDERS;
     const mainDoctors = (s.mainDoctors && s.mainDoctors.length) ? s.mainDoctors : DEMO_MAIN_DOCTORS;
     sendToRenderer('live-step', { text: `Starting sync for ${dates.join(', ')}…`, at: nowISO(), reset: true });
     const onStep = (text) => sendToRenderer('live-step', { text, at: nowISO() });
-    const res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, singleBilling: s.singleBilling, save: !!opts.save, overrides: s.spFieldOverrides, onStep });
+    syncRunning = true;
+    let res;
+    try { res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, singleBilling: s.singleBilling, save: !!opts.save, overrides: s.spFieldOverrides, onStep }); }
+    finally { syncRunning = false; }
     res.at = nowISO();
     recordRunAlerts(res);
     sendToRenderer('run-finished', res);
@@ -863,6 +873,7 @@ function registerIpc() {
   ipcMain.handle('chart:run', async (_e, opts = {}) => {
     if (chartReviewRunning) return { ok: false, error: 'A chart review is already running.' };
     if (notesRunning) return { ok: false, error: 'A notes check is using Practice Fusion — try again when it finishes.' };
+    if (unbilledRunning) return { ok: false, error: BUSY };
     const creds = store.getCreds();
     if (!creds.practiceFusion.password) return { ok: false, error: 'Add your Practice Fusion login first (Connection).' };
     chartReviewRunning = true;
@@ -916,6 +927,76 @@ function registerIpc() {
       if (context) { try { await context.close(); } catch {} }
       sendToRenderer('chart-finished', {});
     }
+  });
+  // UNBILLED VISITS — visits that happened but aren't in SimplePractice: find them
+  // (books nothing), then add the ones the office picks, through the sync itself.
+  const unbilledRun = async (title, opts) => {
+    if (unbilledRunning || syncRunning || notesRunning || chartReviewRunning || scheduler.isRunning) return { ok: false, error: BUSY };
+    const s = store.load();
+    const creds = store.getCreds();
+    if (!creds.practiceFusion.password || !creds.simplePractice.password) return { ok: false, error: 'Add your Practice Fusion and SimplePractice logins first (Connection).' };
+    unbilledRunning = true;
+    const onStep = (text) => sendToRenderer('unbilled-step', { text, at: nowISO() });
+    sendToRenderer('unbilled-step', { text: title, at: nowISO(), reset: true });
+    try {
+      return await runFullSync({
+        secrets: creds, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], singleBilling: s.singleBilling, overrides: s.spFieldOverrides,
+        providers: (s.providers && s.providers.length) ? s.providers : DEMO_PROVIDERS,
+        mainDoctors: (s.mainDoctors && s.mainDoctors.length) ? s.mainDoctors : DEMO_MAIN_DOCTORS,
+        onBooked: recordBooking, onStep, ...opts,
+      });
+    } catch (e) { return { ok: false, error: (e && e.message) || String(e) }; }
+    finally { unbilledRunning = false; }
+  };
+  ipcMain.handle('unbilled:find', async (_e, opts = {}) => {
+    const d = unbilled.checkDates(expandDates(opts.start, opts.end || opts.start));
+    if (!d.ok) return d;
+    const res = await unbilledRun(`Looking for unbilled visits, ${d.dates[0]} → ${d.dates[d.dates.length - 1]}…`, { dates: d.dates, findOnly: true, save: false });
+    // A run that broke off part-way isn't a result: "nothing missing" would be wrong.
+    if (!res.ok || res.error) return { ok: false, error: res.error || 'The check stopped.' };
+    const record = unbilled.summarize(res, { start: d.dates[0], end: d.dates[d.dates.length - 1], at: nowISO() }, { prev: store.load().unbilled, removed: store.load().unbilledRemoved || [] });
+    store.save({ unbilled: record });
+    const count = record.rows.filter((r) => r.status === 'missing').length;
+    notify(count ? `${count} unbilled visit${count === 1 ? '' : 's'} to check.` : 'Unbilled visits: nothing missing.');
+    return { ok: true, count };
+  });
+  // Checking the list before anything is scheduled: take a visit off (it stays off in
+  // later checks), put it back, or add one the check left out.
+  ipcMain.handle('unbilled:remove', (_e, { ids = [], removed = true } = {}) => {
+    const cur = store.load();
+    if (!cur.unbilled) return { ok: false };
+    const rest = (cur.unbilledRemoved || []).filter((id) => !ids.includes(id));
+    store.save({ unbilled: unbilled.setRemoved(cur.unbilled, ids, removed), unbilledRemoved: (removed ? [...ids, ...rest] : rest).slice(0, 1000) });
+    return { ok: true };
+  });
+  ipcMain.handle('unbilled:addVisit', (_e, v = {}) => {
+    const s = store.load();
+    const r = v.id ? (s.unbilled ? unbilled.confirmVisit(s.unbilled, v.id) : { ok: false, error: 'Run the check again.' }) : unbilled.addVisit(s.unbilled, v, {
+      providers: (s.providers && s.providers.length) ? s.providers : DEMO_PROVIDERS,
+      mainDoctors: (s.mainDoctors && s.mainDoctors.length) ? s.mainDoctors : DEMO_MAIN_DOCTORS,
+      clientPayers: s.clientPayers || [], singleBilling: s.singleBilling, at: nowISO(),
+    });
+    if (!r.ok) return r;
+    store.save({ unbilled: r.record, unbilledRemoved: (s.unbilledRemoved || []).filter((id) => id !== r.id) });
+    return { ok: true, id: r.id };
+  });
+  ipcMain.handle('unbilled:add', async (_e, { ids } = {}) => {
+    const record = store.load().unbilled;
+    const rows = ((record && record.rows) || []).filter((r) => r.id && (ids || []).includes(r.id) && (r.status === 'missing' || r.status === 'failed'));
+    if (!rows.length) return { ok: false, error: 'Pick at least one visit.' };
+    const keys = rows.map((r) => r.id);
+    const iso = (d) => `${d.slice(6)}${d.slice(0, 2)}${d.slice(3, 5)}`;
+    const dates = [...new Set(rows.map((r) => r.date))].sort((a, b) => iso(a).localeCompare(iso(b)));
+    const extras = rows.filter((r) => r.manual).map((r) => ({ id: r.id, date: r.date, patientName: r.patientName, therapist: r.therapist }));
+    const res = await unbilledRun(`Adding ${rows.length} visit${rows.length === 1 ? '' : 's'} to SimplePractice…`, { dates, only: new Set(keys), extras, save: true });
+    if (!res.outcomes) return { ok: false, error: res.error || 'Nothing was added.' };
+    const outcomes = unbilled.pickedOutcomes(res, keys);
+    recordRunAlerts({ outcomes });
+    const next = unbilled.applyBooking(store.load().unbilled || record, res, keys);
+    store.save({ unbilled: next });
+    const added = outcomes.filter((o) => o.status === 'booked').length;
+    notify(`${added} of ${rows.length} visit${rows.length === 1 ? '' : 's'} added to SimplePractice.`);
+    return { ok: true, added, asked: rows.length, error: res.error || '' };
   });
   // NOTES FOLLOW-UP — Seen visits with no note yet; reminders to each therapist.
   ipcMain.handle('notes:run', async (_e, opts = {}) => {

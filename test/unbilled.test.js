@@ -1,0 +1,171 @@
+'use strict';
+/*
+ * Unbilled visits: find what's missing (booking nothing), then add only the visits
+ * that were picked. The real sync runs, with both websites stood in for. Fake names.
+ */
+const path = require('path');
+const src = (f) => require(path.join(__dirname, '..', 'src', 'main', f));
+const sync = src('sync'), book = src('book'), login = src('login'), presets = src('presets'), m = src('model'), ub = src('unbilled');
+let pass = 0, fail = 0;
+const check = (name, ok, got) => { if (ok) pass += 1; else fail += 1; console.log(`  ${ok ? '✓' : '✗'} ${name}${!ok && got !== undefined ? ` — got ${JSON.stringify(got)}` : ''}`); };
+
+const MAINS = m.DEMO_MAIN_DOCTORS;
+const CARYN = MAINS[0].name, HEATHER = MAINS[1].name;
+const ROSTER = [
+  m.makeProvider({ name: 'Pat Teeson', discipline: 'PT', mainDoctor: CARYN, codes: '97112 x2, 97530 x2 (59)' }),
+  m.makeProvider({ name: 'Olive Teeson', discipline: 'OT', mainDoctor: HEATHER, codes: '97112 x2, 97530 x2 (59)' }),
+];
+const CLIENTS = ['Rowan Testerly', 'Ida Placeholder', 'Max Example', 'Pia Privata', 'Lou Latecancel', 'Una Pending', 'Eve Empty', 'Kim Unread'].map((name) => ({ name, status: 'Insurance', codes: '' }));
+CLIENTS.push({ name: 'Con Tracted', status: 'Contracted' });
+const ONE = { enabled: true, provider: CARYN, from: '' };
+
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const heading = (d) => `${DOW[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+const key = (d) => `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
+const row = (name, provider, status = 'SN Seen', note = '') => `<tr class="data-table__row">
+  <td><div data-element="intake-status-select-1"><span class="composable-select__selection">${status}</span></div></td>
+  <td><a data-element="cell-name">${name}</a></td><td data-element="cell-provider-name-1">${provider}</td>
+  <td><p data-element="cell-appointment-type-1">Follow-Up Visit</p></td><td data-element="cell-chief-complaint-1">${note}</td></tr>`;
+const D1 = '11/04/2026', D2 = '11/05/2026', D3 = '11/06/2026';
+const SCHEDULE = {
+  [D1]: [
+    row('Rowan Testerly', 'Pat Teeson'), row('Rowan Testerly', 'Olive Teeson'),
+    row('Ida Placeholder', 'Pat Teeson'),
+    row('Max Example', 'Pat Teeson'),
+    row('Lou Latecancel', 'Pat Teeson', 'CX Cancelled', 'CX<24 sick'),
+    row('Pia Privata', 'Pat Teeson', 'CX Cancelled', 'CX>24'),
+    row('Una Pending', 'Pat Teeson', 'PN Pending arrival'),
+    row('Con Tracted', 'Pat Teeson'),
+    row('Kim Unread', 'Nobody Known'),
+  ],
+  [D2]: [row('Eve Empty', 'Pat Teeson')],
+  [D3]: [row('Kim Unread', 'Pat Teeson')],
+};
+const freshCalendar = () => ({
+  [D1]: [{ title: 'Rowan PT Testerly', clinician: CARYN }, { title: 'Ida PT Placeholder', clinician: CARYN }],
+  [D2]: [],
+});
+
+let cur, calendar, booked, reads, stays;
+const page = {
+  goto: async () => { cur = new Date(2026, 10, 6); }, waitForSelector: async () => true, $$: async () => [], $$eval: async () => 0, url: () => '',
+  keyboard: { press: async () => {} },
+  evaluate: async (fn, arg) => (arg === presets.PF.selectors.rowSelector ? { n: (SCHEDULE[key(cur)] || []).length, expected: (SCHEDULE[key(cur)] || []).length, loading: false } : undefined),
+  $: async (sel) => (sel === presets.PF.nav.dateHeading ? { textContent: async () => heading(cur) } : null),
+  click: async (sel) => { cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + (sel.includes('next') ? 1 : -1)); },
+  content: async () => `<html><body><table><tbody>${(SCHEDULE[key(cur)] || []).join('')}</tbody></table></body></html>`,
+};
+const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
+login.loginPracticeFusion = async () => ({ ok: true });
+login.loginSimplePractice = async () => ({ ok: true });
+book.spNavigateToDate = async (_p, _d, _s, o = {}) => { stays.push(!!o.stay); return true; };
+book.spReadDay = async (_p, date) => { reads.push(date); return calendar[date] ? { ok: true, titles: calendar[date].slice() } : { ok: false, titles: [] }; };
+book.bookAppointment = async (_p, appt, o) => { booked.push({ who: appt.patientName, therapist: appt.therapist, codes: m.formatCodes(appt.services), under: appt.mainDoctor, dry: o.dryRun }); return { ok: true, warnings: [] }; };
+
+const run = async (opts) => {
+  cur = new Date(2026, 10, 6); booked = []; reads = []; stays = [];
+  return sync.runFullSync({ secrets: { practiceFusion: {}, simplePractice: {} }, dates: [D1], providers: ROSTER, mainDoctors: MAINS, clientPayers: CLIENTS, singleBilling: ONE, context, onStep: () => {}, ...opts });
+};
+const names = (rows) => rows.map((r) => `${r.patientName}/${r.discipline || '?'}`).sort().join(', ');
+
+(async () => {
+  console.log('# find: lists what is missing and books nothing');
+  calendar = freshCalendar();
+  let res = await run({ dates: [D1, D2, D3], findOnly: true, save: true });
+  check('finishes', res.ok && !res.error, res.error);
+  check('nothing is booked, even when asked to save', booked.length === 0, booked);
+  const rec = ub.summarize(res, { start: D1, end: D3, at: 'now' });
+  check('missing: the OT beside a booked PT, a Seen visit, a late cancel', names(rec.rows) === 'Eve Empty/PT, Lou Latecancel/PT, Max Example/PT, Rowan Testerly/OT', names(rec.rows));
+  check('already booked ones are not listed', rec.billed === 2 && !/Ida/.test(names(rec.rows)), rec.billed);
+  check('cancelled more than 24 h ahead, contracted → not listed', !/Pia|Con/.test(names([...rec.rows, ...rec.look])));
+  check('not marked Seen → counted, not listed', names(rec.notSeen) === 'Una Pending/PT' && !/Una/.test(names(rec.rows)), rec.notSeen);
+  check('unknown therapist and an unreadable calendar → to check by hand', rec.look.length === 2 && rec.look.every((r) => r.patientName === 'Kim Unread' && r.reason), rec.look);
+  check('the late cancel says so', rec.rows.find((r) => /Lou/.test(r.patientName)).lateCancel === true);
+  check('each row has a key, its codes and a date', rec.rows.every((r) => r.id && /97112/.test(r.what) && r.date), rec.rows);
+  check('a day with nothing in SimplePractice is read twice and pointed out', reads.filter((d) => d === D2).length === 2 && rec.emptyDays.join() === D2, rec.emptyDays);
+  check('days are walked on from the last one', stays[0] === true);
+
+  console.log('# add: only the picked visits, checked again first');
+  const id = (who) => rec.rows.find((r) => r.patientName.startsWith(who)).id;
+  res = await run({ only: new Set([id('Rowan')]), save: true });
+  check('only the picked one is booked', booked.length === 1 && booked[0].who === 'Rowan Testerly' && booked[0].therapist === 'Olive Teeson', booked);
+  check('really saved, under the one provider, with its own OT codes', booked[0].dry === false && booked[0].under === CARYN && /97112/.test(booked[0].codes), booked[0]);
+  check('calendars are opened fresh when adding', stays.every((s) => s === false));
+  let after = ub.applyBooking(rec, res, [id('Rowan')]);
+  check('the list shows it as added, the rest still missing', after.rows.find((r) => /Rowan/.test(r.patientName)).status === 'added' && after.rows.filter((r) => r.status === 'missing').length === 3);
+  check('only picked visits reach Alerts', ub.pickedOutcomes(res, [id('Rowan')]).length === 1);
+
+  calendar[D1].push({ title: 'Max PT Example', clinician: CARYN });
+  res = await run({ only: new Set([id('Max')]), save: true });
+  after = ub.applyBooking(rec, res, [id('Max')]);
+  check('someone added it by hand meanwhile → not booked twice', booked.length === 0 && after.rows.find((r) => /Max/.test(r.patientName)).status === 'already', booked);
+
+  calendar = freshCalendar(); calendar[D1].push({ title: 'Maxwell Example', clinician: CARYN });
+  res = await run({ only: new Set([id('Max')]), save: true });
+  after = ub.applyBooking(rec, res, [id('Max')]);
+  check('a similar name on the calendar → held, with the reason', booked.length === 0 && after.rows.find((r) => /Max/.test(r.patientName)).status === 'failed' && /same client/.test(after.rows.find((r) => /Max/.test(r.patientName)).note), after.rows);
+
+  calendar = {};
+  res = await run({ only: new Set([id('Max')]), save: true });
+  after = ub.applyBooking(rec, res, [id('Max')]);
+  check('the calendar can\'t be read → not booked, and says why', booked.length === 0 && /couldn't read/.test(after.rows.find((r) => /Max/.test(r.patientName)).note));
+  check('a run that never got there leaves it to try again', ub.applyBooking(rec, { outcomes: [] }, [id('Max')]).rows.find((r) => /Max/.test(r.patientName)).status === 'missing');
+
+  console.log('# each visit once, across repeat runs');
+  calendar = freshCalendar();
+  const all = new Set(rec.rows.map((r) => r.id));
+  res = await run({ dates: [D1, D2], only: all, save: true });
+  check('adding all four books four', booked.length === 4, booked.map((b) => b.who));
+  for (const b of booked) (calendar[b.who === 'Eve Empty' ? D2 : D1]).push({ title: b.who.replace(' ', b.therapist.startsWith('Olive') ? ' OT ' : ' PT '), clinician: CARYN });
+  res = await run({ dates: [D1, D2], only: all, save: true });
+  check('adding them again books none', booked.length === 0, booked);
+  res = await run({ dates: [D1, D2], findOnly: true });
+  check('and a new check finds nothing missing', ub.summarize(res, { start: D1, end: D2, at: '' }).rows.length === 0);
+
+  console.log('# checking the list first: take off, put back, add');
+  const ctx = { providers: ROSTER, mainDoctors: MAINS, clientPayers: CLIENTS, singleBilling: ONE, now: new Date(2026, 10, 10) };
+  const find = (r, who) => r.rows.find((x) => x.patientName.startsWith(who));
+  let list = ub.setRemoved(rec, [id('Max')], true);
+  check('taken off the list', find(list, 'Max').status === 'removed' && list.rows.filter((r) => r.status === 'missing').length === 3);
+  check('and put back', find(ub.setRemoved(list, [id('Max')], false), 'Max').status === 'missing');
+  calendar = freshCalendar();
+  res = await run({ findOnly: true });
+  const again = ub.summarize(res, { start: D1, end: D1, at: '' }, { prev: list, removed: [id('Max')] });
+  check('it stays off in the next check', find(again, 'Max').status === 'removed' && find(again, 'Rowan').status === 'missing');
+
+  const una = ub.confirmVisit(rec, rec.notSeen[0].id);
+  check('a visit nobody marked Seen can be put on the list', una.ok && find(una.record, 'Una').status === 'missing' && una.record.notSeen.length === 0);
+  res = await run({ only: new Set([una.id]), save: true });
+  check('and it is then booked', booked.length === 1 && booked[0].who === 'Una Pending', booked);
+
+  const add = (v, r = rec) => ub.addVisit(r, { therapist: 'Olive Teeson', date: D1, ...v }, ctx);
+  const hand = add({ patientName: 'Ida Placeholder' });
+  check('a visit that is not in Practice Fusion can be added by hand, with its codes', hand.ok && find({ rows: hand.record.rows.filter((r) => r.manual) }, 'Ida').discipline === 'OT' && /97112/.test(hand.record.rows.find((r) => r.manual).what), hand);
+  const extra = (x) => { const v = x.record.rows.find((r) => r.id === x.id); return [{ id: v.id, date: v.date, patientName: v.patientName, therapist: v.therapist }]; };
+  res = await run({ only: new Set([hand.id]), extras: extra(hand), save: true });
+  check('it is booked once, and only it', booked.length === 1 && booked[0].who === 'Ida Placeholder' && booked[0].therapist === 'Olive Teeson', booked);
+  check('the list shows it as added', ub.applyBooking(hand.record, res, [hand.id]).rows.find((r) => r.manual).status === 'added');
+  calendar[D1].push({ title: 'Ida OT Placeholder', clinician: CARYN });
+  res = await run({ only: new Set([hand.id]), extras: extra(hand), save: true });
+  check('added by hand but already on the calendar → not booked twice', booked.length === 0 && ub.applyBooking(hand.record, res, [hand.id]).rows.find((r) => r.manual).status === 'already', booked);
+  calendar = freshCalendar();
+  const mine = ub.addVisit(null, { patientName: 'Max Example', therapist: 'Pat Teeson', date: D1 }, ctx);
+  res = await run({ only: new Set([mine.id]), extras: extra(mine), save: true });
+  check('added by hand AND in Practice Fusion → one visit, booked once', booked.length === 1 && booked[0].who === 'Max Example', booked);
+  const pia = ub.addVisit(null, { patientName: 'Pia Privata', therapist: 'Pat Teeson', date: D1 }, ctx);
+  res = await run({ only: new Set([pia.id]), extras: extra(pia), save: true });
+  check('added by hand but cancelled in Practice Fusion → not booked, says why', booked.length === 0 && /cancelled/.test(ub.applyBooking(pia.record, res, [pia.id]).rows[0].note));
+  check('already on the list, or already in SimplePractice → refused', !add({ patientName: 'Rowan Testerly' }).ok && !ub.addVisit(ub.applyBooking(hand.record, { outcomes: [{ bookKey: hand.id, status: 'booked' }] }, [hand.id]), { patientName: 'Ida Placeholder', therapist: 'Olive Teeson', date: D1 }, ctx).ok);
+  check('contracted client, unknown therapist, future day, one name → refused', [{ patientName: 'Con Tracted' }, { patientName: 'Ida Placeholder', therapist: 'Zed' }, { patientName: 'Ida Placeholder', date: '11/20/2026' }, { patientName: 'Ida' }].every((v) => { const x = add(v); return !x.ok && x.error; }));
+  res = await run({ findOnly: true });
+  check('a visit added by hand survives a new check', ub.summarize(res, { start: D1, end: D1, at: '' }, { prev: hand.record }).rows.some((r) => r.manual));
+
+  console.log('# which days');
+  const now = new Date(2026, 11, 24);
+  check('future days are dropped', ub.checkDates(['12/23/2026', '12/24/2026', '12/25/2026'], now).dates.join() === '12/23/2026,12/24/2026');
+  check('only future days → an error', !ub.checkDates(['12/25/2026'], now).ok);
+  check('more than 31 days, or too far back → an error', !ub.checkDates(sync.expandDates('11/01/2026', '12/20/2026'), now).ok && !ub.checkDates(['06/01/2026'], now).ok);
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -32,6 +32,7 @@
         <button class="nav-item" data-view="clients"><span class="dot"></span> Clients <span class="nav-count" id="clientsCount"></span></button>
         <button class="nav-item" data-view="charts"><span class="dot"></span> Chart Review <span class="nav-badge hidden" id="chartBadge">0</span></button>
         <button class="nav-item" data-view="notes"><span class="dot"></span> Notes Follow-up <span class="nav-badge hidden" id="notesBadge">0</span></button>
+        <button class="nav-item" data-view="unbilled"><span class="dot"></span> Unbilled Visits <span class="nav-badge hidden" id="unbilledBadge">0</span></button>
         <button class="nav-item" data-view="connect"><span class="dot"></span> Connection</button>
         <button class="nav-item" data-view="ai"><span class="dot"></span> AI Engine</button>
         <button class="nav-item" data-view="schedule"><span class="dot"></span> Schedule</button>
@@ -424,6 +425,73 @@
         </div>
 
         <div class="card hidden" id="nfLogCard"><div id="nfLogList"></div></div>
+      </section>
+
+      <section class="view hidden" data-view="unbilled">
+        <header class="view-head">
+          <h1>Unbilled Visits</h1>
+          <p class="muted">Visits marked <strong>Seen</strong> in Practice Fusion (and late cancels, <strong>CX&lt;24</strong>) that aren't in SimplePractice. <strong>Find</strong> only looks. Check the list, take off or add visits, and nothing goes to SimplePractice until you press <strong>Add to SimplePractice</strong>. It uses the same codes and double-booking checks as a sync.</p>
+        </header>
+
+        <div class="status-card">
+          <div class="status-main">
+            <div class="status-icon" id="uvIcon">🧾</div>
+            <div>
+              <div class="status-title" id="uvTitle">No check yet</div>
+              <div class="status-sub muted" id="uvSub"></div>
+            </div>
+          </div>
+          <div class="row" style="gap:8px;margin:0"><button class="btn btn-primary" id="uvFindBtn">Find unbilled visits</button></div>
+        </div>
+
+        <div class="card cr-range">
+          <div class="cr-range-row">
+            <label class="cr-date"><span>From</span><input type="date" id="uvFrom" /></label>
+            <label class="cr-date"><span>To</span><input type="date" id="uvTo" /></label>
+            <div class="seg seg-sm" id="uvPresets">
+              <button data-p="yesterday">Yesterday</button>
+              <button data-p="7">Last 7 days</button>
+              <button data-p="month">This month</button>
+              <button data-p="last">Last month</button>
+            </div>
+          </div>
+          <p class="muted cr-range-note" id="uvRangeNote"></p>
+        </div>
+
+        <div class="card live-card hidden" id="uvLiveCard">
+          <div class="card-k" style="margin:0">Live</div>
+          <div class="nf-phase" id="uvPhase">Starting…</div>
+          <details class="nf-steps"><summary>Every step</summary><div class="live-log" id="uvLog"></div></details>
+        </div>
+
+        <div class="nf-notin hidden" id="uvWarn"></div>
+
+        <div class="card" id="uvListCard">
+          <div class="card-k">Check the list first</div>
+          <div class="uv-tools">
+            <label class="uv-all"><input type="checkbox" id="uvAll" /> <span id="uvPicked"></span></label>
+            <input type="text" id="uvSearch" placeholder="Search client or therapist" autocomplete="off" />
+            <button class="btn" id="uvNewBtn">+ Add a visit</button>
+            <button class="btn btn-primary" id="uvAddBtn" disabled>Add to SimplePractice</button>
+          </div>
+          <div class="nf-panel hidden" id="uvNewPanel">
+            <div class="nf-add-grid">
+              <label class="field"><span>Client</span><input type="text" id="uvNewClient" list="uvClients" placeholder="First and last name" autocomplete="off" /><datalist id="uvClients"></datalist></label>
+              <label class="field"><span>Therapist</span><select id="uvNewTherapist"></select></label>
+              <label class="field"><span>Date of the visit</span><input type="date" id="uvNewDate" /></label>
+            </div>
+            <div class="row" style="margin:0;gap:8px"><button class="btn btn-primary" id="uvNewSave">Add to the list</button><button class="btn" id="uvNewCancel">Cancel</button></div>
+          </div>
+          <div id="uvList"></div>
+          <details class="uv-more hidden" id="uvNotSeenBox"><summary id="uvNotSeenCount"></summary><p class="muted nf-help">These are in Practice Fusion and not in SimplePractice, but nobody marked them Seen. Add one only if the visit happened.</p><div id="uvNotSeen"></div></details>
+          <details class="uv-more hidden" id="uvRemovedBox"><summary id="uvRemovedCount"></summary><p class="muted nf-help">Taken off the list. They stay off in later checks too.</p><div id="uvRemoved"></div></details>
+        </div>
+
+        <div class="card hidden" id="uvLookCard">
+          <div class="card-k">Check these by hand</div>
+          <p class="muted nf-help">The app couldn't be sure about these, so it won't add them.</p>
+          <div id="uvLook"></div>
+        </div>
       </section>
 
       <section class="view hidden" data-view="connect">

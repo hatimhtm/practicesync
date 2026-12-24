@@ -805,12 +805,14 @@ async function visibleCalendarDays(page) {
  * day with data-date), falling back to the toolbar title. Returns true only once
  * the day is on screen; if it can't get there, says what SimplePractice showed.
  */
-async function spNavigateToDate(page, date, onStep) {
+async function spNavigateToDate(page, date, onStep, { stay = false } = {}) {
   const C = presets.SP.calendar;
   const want = targetDay(date);
   if (!want) return false;
   const wantIso = isoDay(want);
-  await page.goto(presets.SP.calendarUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
+  // `stay`: already on the calendar (reading many days, nothing opened) — walk on from there.
+  const here = stay && page.url().split(/[?#]/)[0].startsWith(presets.SP.calendarUrl.split(/[?#]/)[0]) && (await page.$(C.title));
+  if (!here) await page.goto(presets.SP.calendarUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
   await dismissPopups(page);
   await page.waitForSelector(C.title, { timeout: 8000 }).catch(() => {});
   await sleep(600);

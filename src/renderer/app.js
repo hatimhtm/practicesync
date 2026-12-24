@@ -85,6 +85,7 @@ async function refresh() {
   renderClients();
   renderChartReview();
   renderNotes();
+  renderUnbilled();
   nfRefreshMatch();
   if (!draftMains.length) draftMains = (settings.mainDoctors || []).map(normMain);
   if (!draftProviders.length && providers.length) {
@@ -1339,6 +1340,156 @@ window.api.onChartStep((s) => {
 window.api.onChartResult(async () => { settings = await window.api.getSettings(); renderChartReview(); });
 window.api.onChartFinished(() => { const c = $('#crLog .live-line.cur'); if (c) c.classList.remove('cur'); });
 
+/* ---------------------------- unbilled visits ---------------------------- */
+const UV = { running: '', picked: new Set(), at: '' };
+const uvOpen = (r) => r.status === 'missing' || r.status === 'failed';
+const uvDay = (mdy) => new Date(mdy).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+const uvMain = (r) => `<b>${escapeHtml(r.patientName)}</b> · ${escapeHtml(r.therapist || 'no therapist')}${r.discipline ? ` (${escapeHtml(r.discipline)})` : ''}`;
+function renderUnbilled() {
+  const u = settings.unbilled || null;
+  const every = (u && u.rows) || [];
+  const rows = every.filter((r) => r.status !== 'removed');
+  const open = rows.filter(uvOpen);
+  // A new check: everything ticked, except days where SimplePractice showed nothing at all.
+  if (u && UV.at !== u.at) { UV.at = u.at; UV.picked = new Set(rows.filter((r) => r.status === 'missing' && !u.emptyDays.includes(r.date)).map((r) => r.id)); }
+  UV.picked = new Set(open.filter((r) => UV.picked.has(r.id)).map((r) => r.id));
+  $('#unbilledBadge').textContent = String(open.length);
+  $('#unbilledBadge').classList.toggle('hidden', !open.length);
+  if (!UV.running) {
+    const added = rows.filter((r) => r.status === 'added').length;
+    $('#uvIcon').textContent = !u ? '🧾' : open.length ? '⚠️' : '✅';
+    $('#uvTitle').textContent = !u ? 'No check yet' : open.length ? `${open.length} unbilled visit${open.length === 1 ? '' : 's'}` : 'Nothing left to add';
+    $('#uvSub').textContent = !u ? 'Pick the days, then press Find unbilled visits.'
+      : `${u.start}${u.end !== u.start ? ` to ${u.end}` : ''} · ${u.checked} visits checked, ${u.billed} already in SimplePractice${added ? `, ${added} added` : ''}${u.look.length ? `, ${u.look.length} to check by hand` : ''} · ${fmtTime(u.at)}`;
+  }
+  const warn = [];
+  if (u && u.unreadDays.length) warn.push(`<b>Not checked:</b> Practice Fusion wouldn't open on ${u.unreadDays.join(', ')}. Run those days again.`);
+  if (u && u.emptyDays.length) warn.push(`<b>SimplePractice showed no appointments at all on ${u.emptyDays.join(', ')}.</b> Look at the calendar there before adding these; they aren't ticked.`);
+  $('#uvWarn').innerHTML = warn.map((w) => `<div>${w}</div>`).join('');
+  $('#uvWarn').classList.toggle('hidden', !warn.length);
+
+  const q = $('#uvSearch').value.trim().toLowerCase();
+  const shown = rows.filter((r) => !q || `${r.patientName} ${r.therapist}`.toLowerCase().includes(q));
+  const badge = { added: '<span class="nf-badge ok">Added</span>', already: '<span class="nf-badge unk">Already there</span>', failed: '<span class="nf-badge late">Not added</span>', missing: '' };
+  let day = '';
+  $('#uvList').innerHTML = shown.map((r) => {
+    const head = r.date !== day ? `<div class="cr-group-head">${escapeHtml(uvDay(r.date))}</div>` : '';
+    day = r.date;
+    const tag = uvOpen(r) ? 'label' : 'div';
+    return `${head}<${tag} class="uv-row">${uvOpen(r) ? `<input type="checkbox" data-id="${escapeHtml(r.id)}" ${UV.picked.has(r.id) ? 'checked' : ''} ${UV.running ? 'disabled' : ''} />` : '<span></span>'}
+      <span class="nf-when">${escapeHtml(r.time || '')}</span>
+      <div class="uv-main">${uvMain(r)}<div class="uv-sub">${escapeHtml(r.what || 'no codes')}${r.lateCancel ? ' · late cancel (CX&lt;24)' : ''}${r.note ? `<br>${escapeHtml(r.note)}` : ''}</div></div>${badge[r.status] || '<span></span>'}${uvOpen(r) ? `<button class="nf-del" data-off="${escapeHtml(r.id)}" title="Take off the list" aria-label="Take ${escapeHtml(r.patientName)} off the list" ${UV.running ? 'disabled' : ''}>✕</button>` : '<span></span>'}</${tag}>`;
+  }).join('') || `<div class="client-empty"><strong>${rows.length ? 'No one matches' : u ? 'Nothing to add' : 'Nothing here yet'}</strong><span>${rows.length ? '' : u ? 'Every visit that happened is in SimplePractice.' : 'Press Find unbilled visits, or add a visit yourself.'}</span></div>`;
+  $$('#uvList [data-off]').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); uvChange(() => window.api.unbilledRemove([b.dataset.off], true), 'Taken off the list.'); }));
+  $$('#uvList input').forEach((c) => c.addEventListener('change', () => { if (c.checked) UV.picked.add(c.dataset.id); else UV.picked.delete(c.dataset.id); uvButtons(); }));
+
+  // Not marked Seen (can be added), and taken off (can be put back).
+  const side = (list, box, count, title, body, btn, act) => {
+    $(box).classList.toggle('hidden', !list.length);
+    $(count).textContent = title(list.length);
+    $(body).innerHTML = list.map((r) => `<div class="uv-row"><span></span><span class="nf-when">${escapeHtml(r.date.slice(0, 5))}</span><div class="uv-main">${uvMain(r)}<div class="uv-sub">${escapeHtml(r.what || 'no codes')}</div></div><button class="btn uv-side" data-id="${escapeHtml(r.id)}" ${UV.running ? 'disabled' : ''}>${btn}</button><span></span></div>`).join('');
+    $$(`${body} button`).forEach((b) => b.addEventListener('click', () => act(b.dataset.id)));
+  };
+  side((u && u.notSeen) || [], '#uvNotSeenBox', '#uvNotSeenCount', (n) => `${n} not marked Seen in Practice Fusion`, '#uvNotSeen', 'Add to the list', (id) => uvChange(() => window.api.unbilledAddVisit({ id }), 'Added to the list.'));
+  side(every.filter((r) => r.status === 'removed'), '#uvRemovedBox', '#uvRemovedCount', (n) => `${n} taken off the list`, '#uvRemoved', 'Put back', (id) => uvChange(() => window.api.unbilledRemove([id], false), 'Back on the list.', id));
+
+  const look = (u && u.look) || [];
+  $('#uvLookCard').classList.toggle('hidden', !look.length);
+  $('#uvLook').innerHTML = look.map((r) => `<div class="uv-row"><span></span><span class="nf-when">${escapeHtml(r.date.slice(0, 5))}</span><div class="uv-main">${uvMain(r)}<div class="uv-sub">${escapeHtml(r.reason)}</div></div><span></span><span></span></div>`).join('');
+  uvButtons();
+}
+// Change the list, keep what's ticked, and tick the visit that was just added.
+async function uvChange(go, done, tick) {
+  const r = await go();
+  if (!r || !r.ok) { toast((r && r.error) || 'That didn\'t work. Run the check again.'); return false; }
+  settings = await window.api.getSettings();
+  if (settings.unbilled) UV.at = settings.unbilled.at;
+  if (r.id || tick) UV.picked.add(r.id || tick);
+  renderUnbilled();
+  toast(done);
+  return true;
+}
+$('#uvNewBtn').addEventListener('click', () => {
+  $('#uvNewPanel').classList.toggle('hidden');
+  $('#uvClients').innerHTML = (settings.clientPayers || []).map((c) => `<option value="${escapeHtml(c.name)}"></option>`).join('');
+  $('#uvNewTherapist').innerHTML = '<option value="">Choose…</option>' + (settings.providers || []).filter((p) => !p.inactive).map((p) => p.name).sort().map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+  $('#uvNewDate').max = isoDay(new Date());
+  $('#uvNewClient').focus();
+});
+$('#uvNewCancel').addEventListener('click', () => $('#uvNewPanel').classList.add('hidden'));
+$('#uvNewSave').addEventListener('click', async () => {
+  const v = { patientName: $('#uvNewClient').value, therapist: $('#uvNewTherapist').value, date: isoToMDY($('#uvNewDate').value) };
+  if (!v.date) { toast('Pick the date of the visit.'); return; }
+  if (await uvChange(() => window.api.unbilledAddVisit(v), 'Added to the list.')) { $('#uvNewClient').value = ''; $('#uvNewPanel').classList.add('hidden'); }
+});
+function uvButtons() {
+  const open = ((settings.unbilled && settings.unbilled.rows) || []).filter(uvOpen);
+  const n = UV.picked.size;
+  $('#uvPicked').textContent = `${n} of ${open.length} picked`;
+  $('#uvAll').checked = !!open.length && n === open.length;
+  $('#uvAll').indeterminate = n > 0 && n < open.length;
+  $('#uvAll').disabled = !!UV.running || !open.length;
+  $('#uvAddBtn').textContent = UV.running === 'add' ? 'Adding…' : n ? `Add ${n} to SimplePractice` : 'Add to SimplePractice';
+  $('#uvAddBtn').disabled = !!UV.running || !n;
+}
+$('#uvAll').addEventListener('change', () => {
+  const open = ((settings.unbilled && settings.unbilled.rows) || []).filter(uvOpen);
+  UV.picked = new Set($('#uvAll').checked ? open.map((r) => r.id) : []);
+  renderUnbilled();
+});
+$('#uvSearch').addEventListener('input', renderUnbilled);
+function uvRangeNote() {
+  const a = $('#uvFrom').value, b = $('#uvTo').value;
+  const days = a && b ? Math.round((new Date(b) - new Date(a)) / 86400000) + 1 : 0;
+  $('#uvRangeNote').textContent = days > 31 ? 'Pick up to 31 days.' : days > 0 ? `Checks ${days === 1 ? 'this day' : `these ${days} days`} in Practice Fusion and SimplePractice. More days take longer.` : 'Pick a start date on or before the end date.';
+  $('#uvFindBtn').disabled = !!UV.running || days <= 0 || days > 31;
+}
+function uvPreset(p) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  let a = new Date(t), b = new Date(t);
+  if (p === 'yesterday') { a.setDate(t.getDate() - 1); b = new Date(a); }
+  if (p === '7') { a.setDate(t.getDate() - 7); b.setDate(t.getDate() - 1); }
+  if (p === 'month') a.setDate(1);
+  if (p === 'last') { a = new Date(t.getFullYear(), t.getMonth() - 1, 1); b = new Date(t.getFullYear(), t.getMonth(), 0); }
+  $('#uvFrom').value = isoDay(a); $('#uvTo').value = isoDay(b);
+  $$('#uvPresets button').forEach((x) => x.classList.toggle('active', x.dataset.p === p));
+  uvRangeNote();
+}
+$$('#uvPresets button').forEach((b) => b.addEventListener('click', () => uvPreset(b.dataset.p)));
+['#uvFrom', '#uvTo'].forEach((id) => $(id).addEventListener('change', () => { $$('#uvPresets button').forEach((x) => x.classList.remove('active')); uvRangeNote(); }));
+window.api.onUnbilledStep((s) => {
+  $('#uvLiveCard').classList.remove('hidden');
+  if (s.reset) $('#uvLog').innerHTML = '';
+  $('#uvPhase').textContent = String(s.text).trim();
+  const line = document.createElement('div');
+  line.textContent = `${new Date(s.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}  ${s.text}`;
+  $('#uvLog').appendChild(line);
+  $('#uvLog').scrollTop = $('#uvLog').scrollHeight;
+});
+async function uvRun(kind, title, go) {
+  if (UV.running) return;
+  UV.running = kind;
+  $('#uvIcon').textContent = '⏳'; $('#uvTitle').textContent = title; $('#uvSub').textContent = 'Chrome is open and working. Leave it running.';
+  renderUnbilled(); uvRangeNote();
+  let r;
+  try { r = await go(); } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+  UV.running = '';
+  $('#uvLiveCard').classList.add('hidden');
+  await refresh();
+  uvRangeNote();
+  toast(!r || !r.ok ? (r && r.error) || 'It stopped before finishing.'
+    : kind === 'find' ? (r.count ? `${r.count} unbilled visit${r.count === 1 ? '' : 's'} found.` : 'Nothing is missing.')
+    : `${r.added} of ${r.asked} added.${r.error ? ` It stopped early: ${r.error}` : ''}`);
+}
+$('#uvFindBtn').addEventListener('click', () => uvRun('find', 'Looking for unbilled visits…', () => window.api.unbilledFind({ start: isoToMDY($('#uvFrom').value), end: isoToMDY($('#uvTo').value) })));
+$('#uvAddBtn').addEventListener('click', () => {
+  const ids = [...UV.picked];
+  const picked = ((settings.unbilled && settings.unbilled.rows) || []).filter((r) => ids.includes(r.id));
+  const names = picked.slice(0, 12).map((r) => `${r.date.slice(0, 5)}  ${r.patientName} (${r.therapist})`).join('\n') + (picked.length > 12 ? `\n…and ${picked.length - 12} more` : '');
+  if (!ids.length || !confirm(`Add ${ids.length} visit${ids.length === 1 ? '' : 's'} to SimplePractice?\n\n${names}\n\nEach day's calendar is checked again first, and anything already there is skipped.`)) return;
+  uvRun('add', `Adding ${ids.length} visit${ids.length === 1 ? '' : 's'}…`, () => window.api.unbilledAdd(ids));
+});
+
 /* ---------------------------- notes follow-up ---------------------------- */
 const NF = { tab: 'missing', running: false };
 const nfDay = (iso) => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
@@ -1586,6 +1737,7 @@ function nfRangeNote() {
 $$('#nfPresets button').forEach((b) => b.addEventListener('click', () => nfPreset(b.dataset.p)));
 ['#nfFrom', '#nfTo'].forEach((id) => $(id).addEventListener('change', () => { $$('#nfPresets button').forEach((x) => x.classList.remove('active')); nfRangeNote(); }));
 nfPreset('today');
+uvPreset('7');
 $('#nfRunBtn').addEventListener('click', async () => {
   if (NF.running) return;
   NF.running = true;

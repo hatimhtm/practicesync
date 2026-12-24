@@ -763,3 +763,19 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
 .nf-del { border: 0; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; border-radius: 6px; padding: 4px; }
 .nf-del:hover { color: var(--bad); background: rgba(220, 38, 38, 0.08); }
 @media (max-width: 720px) { .nf-staff-row { grid-template-columns: 1fr 64px 30px; } .nf-staff-email, .nf-staff-email-edit { grid-column: 1 / -1; order: 5; justify-self: start; text-align: left; } .nf-staff-cols { display: none; } .nf-add-grid { grid-template-columns: 1fr; } }
+
+/* Unbilled visits */
+.uv-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.uv-tools input[type="text"] { flex: 1 1 180px; min-width: 0; }
+.uv-all { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; cursor: pointer; }
+.uv-row { display: grid; grid-template-columns: 20px 74px minmax(0, 1fr) auto auto; gap: 12px; align-items: baseline; padding: 9px 8px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.45; }
+label.uv-row { cursor: pointer; }
+label.uv-row:hover { background: var(--bg); }
+.uv-row input { align-self: center; }
+.uv-main { min-width: 0; overflow-wrap: anywhere; }
+.uv-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.uv-more { margin-top: 14px; font-size: 13px; }
+.uv-more summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+.uv-side { font-size: 12px; padding: 3px 10px; white-space: nowrap; }
+#uvListCard, #uvLiveCard { margin-bottom: 16px; }
+.uv-row + .cr-group-head { margin-top: 14px; }
