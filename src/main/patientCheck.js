@@ -71,7 +71,7 @@ function compare(res, { patientName, start, end, at, readAt = '' }) {
     return {
       date: v.date, kind, id: o.bookKey || '', discipline: o.discipline || '', what: o.what || '', lateCancel: !!o.lateCancel, doubt: !!o.doubt,
       pf: { patientName: v.patientName, time: v.time, therapist: o.therapist || v.doctorName, status: v.status, type: v.type },
-      sp: null, note: kind === 'both' || kind === 'both_unseen' ? '' : [o.reason, ...(o.warnings || [])].filter(Boolean).join(' · '),
+      sp: null, note: kind === 'both' || kind === 'both_unseen' ? (/^this app booked/.test(o.reason) ? 'This app booked it earlier, but it isn\'t under this name and day in SimplePractice now.' : '') : [o.reason, ...(o.warnings || [])].filter(Boolean).join(' · '),
     };
   });
   for (const day of res.calendar || []) {

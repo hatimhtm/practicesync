@@ -21,6 +21,7 @@ const presets = require('./presets');
 const liveEngine = require('./liveEngine');
 const login = require('./login');
 const book = require('./book');
+const spReport = require('./spReport');
 const { extractVisits } = require('./extract');
 const { planAppointments } = require('./automation');
 const { isNonPatient, sameName, payerStatusFor, normalizeName, singleBillingOn, formatCodes, matchProvider, DEMO_MAIN_DOCTORS } = require('./model');
@@ -306,6 +307,13 @@ function sameClient(title, name) {
 
 /** Name tokens without accents or apostrophes. */
 const spelled = (n) => nameTokens(String(n || '').normalize('NFD').replace(/[\u0300-\u036f'’‘`]/g, ''));
+/** One record for two people ("Ann Doe & Bob Doe", "Ann & Bob Doe"), one of them this client. */
+function jointWith(title, name) {
+  const parts = String(title || '').split(/\s*(?:&|\+|\band\b)\s*/i).filter(Boolean);
+  if (parts.length < 2) return false;
+  const last = nameTokens(title).pop() || '';
+  return parts.some((p) => sameClient(p, name) || (nameTokens(p).length === 1 && sameClient(`${p} ${last}`, name)));
+}
 const sameSurname = (title, name) => { const a = spelled(title), b = spelled(name); return a.length > 1 && b.length > 1 && a[a.length - 1] === b[b.length - 1]; };
 
 /** An entry for this client in a column that no visit of theirs today bills under. */
@@ -367,6 +375,8 @@ function ledgerKey(appt, n = 1) {
   const sortTokens = (x) => normalizeName(x).split(' ').filter(Boolean).sort().join(' ');
   return [appt.date || '', sortTokens(appt.patientName), String(appt.discipline || '').toLowerCase(), sortTokens(appt.therapist || appt.doctorName || ''), n].join('|');
 }
+
+const BY_APP = 'this app booked it earlier';
 
 /** Give each of a day's visits its record key (repeat visits are numbered). */
 function numberVisits(group) {
@@ -619,6 +629,14 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
     // One client's check looks at every day, for appointments Practice Fusion has no visit for.
     if (patient) for (const d of dates) if (!byDate[d]) byDate[d] = [];
     const ledger = new Set((bookedVisits || []).map((b) => (typeof b === 'string' ? b : b && b.key)).filter(Boolean));
+    // Every appointment of the period from one report, instead of the calendar day by day.
+    let report = null;
+    if (unbilledRun && !offline) {
+      const wanted = dates.filter((d) => byDate[d]);
+      say(onStep, `Reading SimplePractice's Attendance report, ${wanted.length} day${wanted.length === 1 ? '' : 's'} at once…`);
+      const r = await spReport.readAttendance(page, wanted);
+      if (r.ok) { report = r.byDate; result.fromReport = true; say(onStep, `SimplePractice has ${r.count} appointment${r.count === 1 ? '' : 's'} in this period.`); } else say(onStep, `Couldn't use the report (${r.why}) — reading the calendar day by day instead, which takes longer.`);
+    }
     let openedOne = false; // an appointment was opened: the next day starts from a fresh calendar
     for (const date of order.filter((d) => byDate[d])) {
       // Never book a day we couldn't check: if the calendar won't open on this
@@ -626,19 +644,20 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       // unread calendar looks empty, and that is how a visit gets billed twice.
       const readDay = async (stay, away = false) => ((await book.spNavigateToDate(page, date, onStep, { stay, away })) ? { onDay: true, ...(await book.spReadDay(page, date)) } : { onDay: false, ok: false, titles: [] });
       if (unbilledRun) numberVisits(byDate[date]);
-      let day = offline ? { onDay: true, ok: true, titles: days.sp.get(date).titles.map((t) => ({ ...t })), columns: days.sp.get(date).columns } : await readDay(findOnly && !openedOne);
+      // Finding needs only the report. Before adding, the calendar is looked at too: an
+      // appointment made a minute ago may not be in the report yet.
+      let day = report && findOnly ? { onDay: true, ok: true, titles: report.get(date) } : offline ? { onDay: true, ok: true, titles: days.sp.get(date).titles.map((t) => ({ ...t })), columns: days.sp.get(date).columns } : await readDay(findOnly && !openedOne);
       openedOne = false;
+      if (report && !findOnly && day.ok) day = { ...day, titles: spReport.mergeTitles(day.titles, report.get(date)) };
       // A visit is only missing if the calendar says so TWICE: one read can catch a day
       // that's still loading. Two reads in a row must agree, or the day isn't known.
       const expected = [...(seenThatDay[date] || []), ...byDate[date].map((a) => a.patientName)];
-      if (!offline && day.ok && expected.some((n) => !day.titles.some((t) => sameClient(t.title, n)))) {
-        say(onStep, `Some visits on ${date} aren't on the calendar — reading that day again to be sure…`);
+      if (!offline && !report && day.ok && expected.some((n) => !day.titles.some((t) => sameClient(t.title, n)))) {
+        say(onStep, `Some visits on ${date} aren't on the calendar — reading that day once more to be sure…`);
         const sig = (d) => (d.ok ? d.titles.map((t) => `${t.title}@${t.clinician}`).sort().join('\n') : null);
-        // Far back, a fresh calendar means walking all the way again: step off the day and back instead.
-        const far = findOnly && (Date.now() - parseTargetDay(date)) / 86400000 > 14;
         let agreed = false;
-        for (let i = 0; i < 3 && !agreed; i++) {
-          const again = await readDay(far, far);
+        for (let i = 0; i < 2 && !agreed; i++) {
+          const again = await readDay(true, true); // off the day and back: never the whole walk again
           agreed = again.ok && sig(again) === sig(day);
           day = again;
         }
@@ -648,7 +667,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       else if (unbilledRun && day.ok && !day.titles.length && byDate[date].some((a) => a.billable || (only && only.has(a.bookKey)))) result.emptyDays.push(date);
       if (day.ok) result.dayCounts[date] = day.titles.length;
       const onDay = day.onDay;
-      if (days && !offline && day.ok) days.sp.set(date, { columns: day.columns, titles: day.titles.map((t) => ({ ...t })), empty: !day.titles.length && (seenThatDay[date] || []).length > 0 });
+      if (days && !offline && day.ok) days.sp.set(date, { report: !!report, columns: day.columns, titles: day.titles.map((t) => ({ ...t })), empty: !day.titles.length && (seenThatDay[date] || []).length > 0 });
       if (patient && !day.ok) result.unreadCalendar.push(date);
       if (!day.ok) {
         const why = onDay ? 'couldn\'t read the SimplePractice calendar for this day' : 'couldn\'t open the SimplePractice calendar on this day';
@@ -697,6 +716,8 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         const trial = shareOut(existingPool.slice(), group, (a) => keys.get(a), ledger, { past: parseTargetDay(date) < new Date().setHours(0, 0, 0, 0) });
         const unclear = new Map();
         for (const [a, v] of trial) for (const e of (v && v.unclear) || []) unclear.set(e, a.patientName);
+        // The report can't be opened to see which therapy it is: those are checked by hand.
+        if (report || (offline && days.sp.get(date).report)) unclear.clear();
         if (unclear.size && offline) return { ...result, needsBrowser: true };
         for (const [e, name] of unclear) {
           openedOne = true;
@@ -721,8 +742,8 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       }
       // The providers whose columns are on screen: someone left out of the calendar's team
       // list has appointments that can't be seen.
-      const onScreen = (day.columns || []).filter(isBilling);
-      if (unbilledRun && day.titles.length && !onScreen.length) result.noColumns = true;
+      const onScreen = report ? [] : (day.columns || []).filter(isBilling);
+      if (unbilledRun && !report && !offline && day.titles.length && !onScreen.length) result.noColumns = true;
 
       const repeat = {};
       for (const appt of group) {
@@ -733,6 +754,11 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         const billing = appt.mainDoctor || '';
         const verdict = settled.get(appt);
         const picked = !only || only.has(key) || (!!appt.extraId && only.has(appt.extraId));
+        // Booked by this app before: it's booked, however SimplePractice shows it now.
+        if (unbilledRun && !appt.extraId && ledger.has(key)) {
+          if (!picked) continue;
+          result.skipped += 1; result.outcomes.push(outcomeOf(appt, 'already', verdict === 'already' ? 'already on the SimplePractice calendar' : BY_APP)); continue;
+        }
         if (verdict && verdict.hold) {
           if (!picked) continue;
           result.failed += 1;
@@ -773,6 +799,12 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         // Something on the calendar that day that no visit accounts for, and that may be this one:
         // saved as another therapy, or under another first name (Liz for Elizabeth). Never listed
         // as missing (a visit the office adds by hand is).
+        const joint = unbilledRun && !appt.extraId && existingClients.find((e) => jointWith(entryTitle(e), appt.patientName));
+        if (joint) {
+          result.failed += 1;
+          result.outcomes.push(outcomeOf(appt, 'possible_duplicate', `“${entryTitle(joint)}” is one appointment for both of them that day, so it wasn't booked again. If this visit needs its own appointment, add it by hand.`));
+          continue;
+        }
         if (spares && !appt.extraId) {
           const spare = spares.find((e) => sameClient(entryTitle(e), appt.patientName)) || spares.find((e) => sameSurname(entryTitle(e), appt.patientName));
           if (spare) {
@@ -788,7 +820,6 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
           // It can be under today's provider or, from before the change, the therapist's own.
           const unseen = onScreen.length ? [...new Set([appt.mainDoctor, appt.rosterDoctor].filter(Boolean))].filter((who) => !onScreen.some((c) => book.namesPerson(c, who))) : [];
           const doubts = [
-            ledger.has(key) && 'This app booked this visit before. Look for it in SimplePractice (it may be under another name or day) before adding it',
             unseen.length && `${unseen.join(' and ')} wasn't showing on the SimplePractice calendar, so it may be booked there`,
           ].filter(Boolean);
           result.outcomes.push({ ...outcomeOf(appt, appt.billable ? 'unbilled' : 'not_seen', '', [...doubts, ...(appt.warnings || []), ...newClient]), doubt: doubts.length > 0 });

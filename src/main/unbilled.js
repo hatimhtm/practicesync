@@ -14,7 +14,7 @@ const { planAppointments } = require('./automation');
 const { formatCodes, isNonPatient, payerStatusFor } = require('./model');
 
 const MAX_DAYS = 31;       // per check
-const READER = 2;          // lists made before this could call booked visits missing
+const READER = 3;          // lists made before this could call booked visits missing
 const MAX_BACK_DAYS = 110; // the SimplePractice calendar is walked back a day at a time
 
 const dayOf = (mdy) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(mdy || ''); return m ? new Date(+m[3], +m[1] - 1, +m[2]) : null; };
@@ -49,7 +49,7 @@ function summarize(res, { start, end, at }, { prev = null, removed = [] } = {}) 
   // than a day nobody booked: those aren't ticked until the office has looked.
   const days = [...new Set(happened.map((o) => o.date))].map((date) => ({ date, visits: happened.filter((o) => o.date === date).length, missing: rows.filter((r) => r.date === date && r.status === 'missing').length, sp: (res.dayCounts || {})[date] }));
   return {
-    at, start, end, reader: READER, days, noColumns: !!res.noColumns,
+    at, start, end, reader: READER, days, noColumns: !!res.noColumns, fromReport: !!res.fromReport,
     doubtDays: days.filter((d) => d.missing >= 5 && d.missing > d.visits / 2).map((d) => d.date),
     rows: [...rows, ...kept].sort(byDay),
     look: happened.filter((o) => PROBLEM.has(o.status)).sort(byDay).map((o) => ({ ...visitRow(o), reason: o.reason })),

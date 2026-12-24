@@ -1467,7 +1467,7 @@ function renderUnbilled() {
   const rows = every.filter((r) => r.status !== 'removed');
   const open = rows.filter(uvOpen);
   // A new check: everything ticked, except days where SimplePractice showed nothing at all.
-  if (u && UV.at !== u.at) { UV.at = u.at; UV.picked = new Set(rows.filter((r) => r.status === 'missing' && (r.manual || (u.reader && !r.doubt && !u.emptyDays.includes(r.date) && !(u.doubtDays || []).includes(r.date)))).map((r) => r.id)); }
+  if (u && UV.at !== u.at) { UV.at = u.at; UV.picked = new Set(rows.filter((r) => r.status === 'missing' && (r.manual || (u.reader >= 3 && u.fromReport !== false && !r.doubt && !u.emptyDays.includes(r.date) && !(u.doubtDays || []).includes(r.date)))).map((r) => r.id)); }
   UV.picked = new Set(open.filter((r) => UV.picked.has(r.id)).map((r) => r.id));
   $('#unbilledBadge').textContent = String(open.length);
   $('#unbilledBadge').classList.toggle('hidden', !open.length);
@@ -1479,7 +1479,8 @@ function renderUnbilled() {
       : `${u.start}${u.end !== u.start ? ` to ${u.end}` : ''} · ${u.checked} visits checked, ${u.billed} already in SimplePractice${added ? `, ${added} added` : ''}${u.look.length ? `, ${u.look.length} to check by hand` : ''} · ${fmtTime(u.at)}`;
   }
   const warn = [];
-  if (u && !u.reader && open.some((r) => !r.manual)) warn.push('<b>This list is from an older version that could miss appointments already in SimplePractice.</b> Press Find unbilled visits to check again before adding anything.');
+  if (u && !(u.reader >= 3) && open.some((r) => !r.manual)) warn.push('<b>This list is from an older version that could miss appointments already in SimplePractice.</b> Press Find unbilled visits to check again before adding anything.');
+  if (u && u.reader >= 3 && u.fromReport === false && open.some((r) => !r.manual)) warn.push('<b>SimplePractice\'s Attendance report couldn\'t be read, so this list comes from the calendar, which can miss appointments.</b> Nothing is ticked. Compare with SimplePractice before adding, or run the check again.');
   const doubt = ((u && u.doubtDays) || []).filter((d) => !u.emptyDays.includes(d) && open.some((r) => r.date === d));
   if (doubt.length) warn.push(`<b>Most visits look missing on ${doubt.join(', ')}, so they aren't ticked.</b> Compare a few with the SimplePractice calendar first.`);
   if (u && u.noColumns && open.length) warn.push('The app couldn\'t see whose calendars were showing in SimplePractice. Make sure every team member is selected on the calendar there, or their appointments look missing.');

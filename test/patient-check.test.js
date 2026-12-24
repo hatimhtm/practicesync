@@ -58,6 +58,8 @@ const page = {
 };
 const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
 login.loginPracticeFusion = async () => { opened += 1; return { ok: true }; };
+const spReport = src('spReport');
+spReport.readAttendance = async () => ({ ok: false, why: 'not in this test' });
 login.loginSimplePractice = async () => ({ ok: true });
 book.spNavigateToDate = async (_p, d, _s, o = {}) => { stays.push(d); return true; };
 book.spReadDay = async (_p, d) => (calendar[d] ? { ok: true, titles: calendar[d].map((x) => ({ ...x })) } : { ok: false, titles: [] });
