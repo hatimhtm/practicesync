@@ -28,6 +28,7 @@ document.querySelector('.fc-prev-button').onclick=()=>{cur.setDate(cur.getDate()
     const p = await (await b.newContext()).newPage();
     await p.route('**/*', async (r) => {
       const u = new URL(r.request().url());
+      if (u.pathname.startsWith('/poll')) { await new Promise((z) => setTimeout(z, 700)); return r.fulfill({ json: {} }).catch(() => {}); }
       if (u.pathname.startsWith('/live')) return; // a connection that never ends
       if (!u.pathname.startsWith('/api/')) return r.fulfill({ contentType: 'text/html', body: html });
       const part = Number(u.searchParams.get('part')), all = DAY[u.pathname.slice(5)] || [];
@@ -40,15 +41,19 @@ document.querySelector('.fc-prev-button').onclick=()=>{cur.setDate(cur.getDate()
   const read = async (opts, date = '12/21/2026') => {
     const p = await open(opts);
     if (opts.live) { await p.goto(presets.SP.calendarUrl); await p.evaluate(() => { fetch('/live'); }); }
-    const there = await book.spNavigateToDate(p, date, () => {}, { stay: !!opts.live });
-    const r = await book.spReadDay(p, date);
-    return { there, ok: r.ok, titles: r.titles.map((t) => t.title), p };
+    // Like the real page: something is always being asked for.
+    if (opts.busy) { await p.goto(presets.SP.calendarUrl); await p.evaluate(() => { for (let i = 0; i < 3; i++) setTimeout(() => setInterval(() => fetch('/poll'), 500), i * 170); }); }
+    const there = await book.spNavigateToDate(p, date, () => {}, { stay: !!opts.live || !!opts.busy });
+    const t0 = Date.now();
+    const r = await book.spReadDay(p, date, { quick: !!opts.quick });
+    return { there, ok: r.ok, titles: r.titles.map((t) => t.title), p, ms: Date.now() - t0 };
   };
   try {
     book.timing.liveMs = 6000;
-    const [quick, late, parts, more, stuck, live, month, slow] = await Promise.all([
+    const [quick, late, parts, more, stuck, live, month, slow, busy, busyParts, quickLook] = await Promise.all([
       read({}), read({ wait: [3500, 0] }), read({ wait: [100, 4000] }), read({ more: 1 }), read({ more: 1, stuck: true }), read({ live: true }), read({ more: 1, month: true }),
-      (async () => { const p = await open({ wait: [0, 0] }); await book.spNavigateToDate(p, '12/22/2026', () => {}); await book.spReadDay(p, '12/22/2026'); await p.unroute('**/*'); await p.route('**/api/**', async (r) => { await new Promise((z) => setTimeout(z, 9000)); const part = Number(new URL(r.request().url()).searchParams.get('part')); return r.fulfill({ json: { show: part ? DAY['2026-12-21'].slice(2) : DAY['2026-12-21'].slice(0, 2) } }).catch(() => {}); }); await p.evaluate(() => { const f = window.fetch; window.fetch = (u) => f(u.replace(/api\/[^?]+/, 'api/2026-12-22')); }); await book.spNavigateToDate(p, '12/21/2026', () => {}, { stay: true }); const r = await book.spReadDay(p, '12/21/2026'); return { ok: r.ok, titles: r.titles.map((t) => t.title) }; })(),
+      (async () => { const p = await open({ wait: [0, 0] }); await book.spNavigateToDate(p, '12/22/2026', () => {}); await book.spReadDay(p, '12/22/2026'); await p.unroute('**/*'); await p.route('**/api/**', async (r) => { await new Promise((z) => setTimeout(z, 3500)); const part = Number(new URL(r.request().url()).searchParams.get('part')); return r.fulfill({ json: { show: part ? DAY['2026-12-21'].slice(2) : DAY['2026-12-21'].slice(0, 2) } }).catch(() => {}); }); await p.evaluate(() => { const f = window.fetch; window.fetch = (u) => f(u.replace(/api\/[^?]+/, 'api/2026-12-22')); }); await book.spNavigateToDate(p, '12/21/2026', () => {}, { stay: true }); const r = await book.spReadDay(p, '12/21/2026'); return { ok: r.ok, titles: r.titles.map((t) => t.title) }; })(),
+      read({ busy: true }), read({ busy: true, wait: [100, 4000] }), read({ busy: true, quick: true }),
     ]);
     check('a day that loads at once', quick.ok && quick.titles.length === 4, quick.titles);
     check('appointments 3.5 seconds late → waited for, not "empty"', late.ok && late.titles.length === 4, late.titles);
@@ -58,6 +63,9 @@ document.querySelector('.fc-prev-button').onclick=()=>{cur.setDate(cur.getDate()
     check('a connection that never ends doesn\'t block reading', live.ok && live.titles.length === 4, live.titles);
     check('month view: hidden ones already in the page aren\'t counted twice', month.ok && month.titles.length === 4, month.titles);
     check('an address that has answered before is waited for, however slow', slow.ok && slow.titles.length === 4, slow.titles);
+    check('a page that is never quiet is still read, whole', busy.ok && busy.titles.length === 4 && busy.ms < 16000, [busy.titles, busy.ms]);
+    check('…also when half the day comes late', busyParts.ok && busyParts.titles.length === 4, [busyParts.titles, busyParts.ms]);
+    check('a quick look takes a few seconds, busy page or not', quickLook.ok && quickLook.titles.length === 4 && quickLook.ms < 5000, [quickLook.titles, quickLook.ms]);
     const back = await book.spNavigateToDate(quick.p, '12/21/2026', () => {}, { stay: true, away: true });
     const again = await book.spReadDay(quick.p, '12/21/2026');
     check('stepping off the day and back reads the same day', back && again.ok && again.titles.length === 4, again.titles);

@@ -393,9 +393,9 @@ async function pfNavigateToDate(page, target, onStep) {
     if (!cur) { await sleep(400); continue; }
     if (Math.round((want - cur) / 86400000) === 0) return true;
     const btn = want > cur ? presets.PF.nav.nextDay : presets.PF.nav.prevDay;
-    await liveEngine.stage(page, 'moveTo', btn).catch(() => {});
+    liveEngine.stage(page, 'moveTo', btn).catch(() => {}); // for show: not waited for
     await page.click(btn, { timeout: 4000 }).catch(() => {});
-    await sleep(550); await login.dismissPopups(page);
+    await sleep(450); await login.dismissPopups(page);
   }
   return false;
 }
@@ -479,11 +479,12 @@ async function readPfSchedule(page, dates, onStep) {
  *   Fusion visits), result.calendar (their SimplePractice appointments) and unreadCalendar
  * @param {object} opts.days      { pf: Map, sp: Map } what each day showed: filled as days are
  *   read, and used instead of reading when `offline` (no browser at all is opened)
+ * @param {Map} opts.pfRows   Practice Fusion days read a moment ago (date → rows): not read again
  * @param {function} opts.onStep
  * @param {function} opts.onMissingPatient  called with a patient name the SimplePractice
  *   search couldn't find (never called for agency/org rows — those are dropped earlier)
  */
-async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClients = [], clientPayers = [], bookedVisits = [], onBooked = null, singleBilling = null, save = false, onStep, onMissingPatient, overrides = null, findOnly = false, only = null, extras = [], patient = '', days = null, offline = false, context: existing } = {}) {
+async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClients = [], clientPayers = [], bookedVisits = [], onBooked = null, singleBilling = null, save = false, onStep, onMissingPatient, overrides = null, findOnly = false, only = null, extras = [], patient = '', days = null, offline = false, pfRows = null, context: existing } = {}) {
   const result = { ok: true, planned: [], booked: 0, skipped: 0, failed: 0, unmatched: 0, missingPatients: [], outcomes: [], dryRun: !save, unreadDays: [], emptyDays: [], dayCounts: {}, unreadCalendar: [], visits: [], calendar: [] };
   const unbilledRun = findOnly || !!only;
   // The Unbilled visits page also needs the visit's key, its real time and whether it happened.
@@ -500,7 +501,8 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
   const order = findOnly ? dates.slice().reverse() : dates;
   try {
     // 1) Practice Fusion login (may pause for 2FA).
-    const pf = offline ? { ok: true } : await login.loginPracticeFusion(page, secrets.practiceFusion, { onStep });
+    const kept = (d) => (offline ? days.pf.get(d) : (pfRows && pfRows.get(d)) || null);
+    const pf = dates.every(kept) ? { ok: true } : await login.loginPracticeFusion(page, secrets.practiceFusion, { onStep });
     if (!pf.ok) return { ok: false, error: pf.error };
 
     // 2) Read + plan each date.
@@ -512,13 +514,14 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
     let lastRows = ''; // the day read before, to spot one that hasn't changed over yet
     const seenThatDay = {}; // everyone whose visit happened, to check the calendar read against
     for (const date of order) {
-      if (!offline) say(onStep, `Reading Practice Fusion for ${date}…`);
+      const had = kept(date);
+      if (!had) say(onStep, `Reading Practice Fusion for ${date}…`);
       const openSchedule = async () => {
         await page.goto(presets.PF.scheduleUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
         await login.dismissPopups(page);
         await liveEngine.ensureStage(page).catch(() => {});
       };
-      if (offline) { /* this day was read before */ } else if (unbilledRun) {
+      if (had) { /* this day was read before */ } else if (unbilledRun) {
         // Many past days: walk on from the last one, and never read a day that wasn't reached.
         if (!onSchedule) await openSchedule();
         onSchedule = await pfNavigateToDate(page, date, onStep);
@@ -531,12 +534,12 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         try { await page.waitForSelector(presets.PF.selectors.rowSelector, { timeout: 15000 }); } catch {}
         await sleep(1000);
       }
-      if (!offline) await login.dismissPopups(page);
+      if (!had) await login.dismissPopups(page);
       const readRows = async () => extractVisits(new JSDOM(await page.content()).window.document, presets.PF.selectors, 300)
         .map((v) => ({ ...v, patientName: (v.patientName || '').trim(), doctorName: (v.doctorName || '').trim(), date }));
-      let allRows = offline ? days.pf.get(date).map((v) => ({ ...v })) : await readRows();
+      let allRows = had ? had.map((v) => ({ ...v })) : await readRows();
       // The first day read, or a short one, has nothing to compare with: it must read the same twice.
-      if (unbilledRun && !offline && (!lastRows || allRows.length <= 2)) {
+      if (unbilledRun && !had && (!lastRows || allRows.length <= 2)) {
         const all3 = (rows) => rows.map((v) => `${v.time}|${v.patientName}|${v.doctorName}`).join('\n');
         let same = false;
         for (let i = 0; i < 4 && !same; i++) {
@@ -546,7 +549,7 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
           allRows = again;
         }
       }
-      if (unbilledRun && !offline) {
+      if (unbilledRun && !had) {
         // The heading changes before the list does: the same list as the day before is that day's.
         const sig = (rows) => (rows.length > 2 ? rows.map((v) => `${v.time}|${v.patientName}|${v.doctorName}`).join('\n') : '');
         for (let i = 0; i < 4 && sig(allRows) && sig(allRows) === lastRows; i++) {
@@ -630,12 +633,26 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
     if (patient) for (const d of dates) if (!byDate[d]) byDate[d] = [];
     const ledger = new Set((bookedVisits || []).map((b) => (typeof b === 'string' ? b : b && b.key)).filter(Boolean));
     // Every appointment of the period from one report, instead of the calendar day by day.
+    // It only has appointments whose time has passed, so today and later need the calendar.
     let report = null;
-    if (unbilledRun && !offline) {
-      const wanted = dates.filter((d) => byDate[d]);
+    const isPast = (d) => parseTargetDay(d) < new Date().setHours(0, 0, 0, 0);
+    const wanted = offline ? [] : dates.filter((d) => byDate[d] && isPast(d));
+    if (!offline && !wanted.length) result.fromReport = true; // nothing for it to say
+    if (wanted.length) {
       say(onStep, `Reading SimplePractice's Attendance report, ${wanted.length} day${wanted.length === 1 ? '' : 's'} at once…`);
       const r = await spReport.readAttendance(page, wanted);
       if (r.ok) { report = r.byDate; result.fromReport = true; say(onStep, `SimplePractice has ${r.count} appointment${r.count === 1 ? '' : 's'} in this period.`); } else say(onStep, `Couldn't use the report (${r.why}) — reading the calendar day by day instead, which takes longer.`);
+    }
+    // Before booking, a quick look at the calendar too, all the days in one walk: something
+    // added a minute ago may not be in the report. It can only add to what the report has.
+    if (report && !findOnly) {
+      let on = false;
+      for (const d of wanted.slice().reverse()) {
+        on = await book.spNavigateToDate(page, d, null, { stay: on });
+        const seen = on ? await book.spReadDay(page, d, { quick: true }) : { ok: false };
+        if (seen.ok) report.set(d, spReport.mergeTitles(report.get(d), seen.titles));
+      }
+      say(onStep, 'Checked the calendar for anything added since. Now booking what\'s missing.');
     }
     let openedOne = false; // an appointment was opened: the next day starts from a fresh calendar
     for (const date of order.filter((d) => byDate[d])) {
@@ -644,15 +661,13 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       // unread calendar looks empty, and that is how a visit gets billed twice.
       const readDay = async (stay, away = false) => ((await book.spNavigateToDate(page, date, onStep, { stay, away })) ? { onDay: true, ...(await book.spReadDay(page, date)) } : { onDay: false, ok: false, titles: [] });
       if (unbilledRun) numberVisits(byDate[date]);
-      // Finding needs only the report. Before adding, the calendar is looked at too: an
-      // appointment made a minute ago may not be in the report yet.
-      let day = report && findOnly ? { onDay: true, ok: true, titles: report.get(date) } : offline ? { onDay: true, ok: true, titles: days.sp.get(date).titles.map((t) => ({ ...t })), columns: days.sp.get(date).columns } : await readDay(findOnly && !openedOne);
+      const listed = report && report.get(date);
+      let day = listed ? { onDay: true, ok: true, titles: listed } : offline ? { onDay: true, ok: true, titles: days.sp.get(date).titles.map((t) => ({ ...t })), columns: days.sp.get(date).columns } : await readDay(findOnly && !openedOne);
       openedOne = false;
-      if (report && !findOnly && day.ok) day = { ...day, titles: spReport.mergeTitles(day.titles, report.get(date)) };
       // A visit is only missing if the calendar says so TWICE: one read can catch a day
       // that's still loading. Two reads in a row must agree, or the day isn't known.
       const expected = [...(seenThatDay[date] || []), ...byDate[date].map((a) => a.patientName)];
-      if (!offline && !report && day.ok && expected.some((n) => !day.titles.some((t) => sameClient(t.title, n)))) {
+      if (!offline && !listed && day.ok && expected.some((n) => !day.titles.some((t) => sameClient(t.title, n)))) {
         say(onStep, `Some visits on ${date} aren't on the calendar — reading that day once more to be sure…`);
         const sig = (d) => (d.ok ? d.titles.map((t) => `${t.title}@${t.clinician}`).sort().join('\n') : null);
         let agreed = false;
@@ -667,10 +682,10 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       else if (unbilledRun && day.ok && !day.titles.length && byDate[date].some((a) => a.billable || (only && only.has(a.bookKey)))) result.emptyDays.push(date);
       if (day.ok) result.dayCounts[date] = day.titles.length;
       const onDay = day.onDay;
-      if (days && !offline && day.ok) days.sp.set(date, { report: !!report, columns: day.columns, titles: day.titles.map((t) => ({ ...t })), empty: !day.titles.length && (seenThatDay[date] || []).length > 0 });
+      if (days && !offline && day.ok) days.sp.set(date, { report: !!listed, columns: day.columns, titles: day.titles.map((t) => ({ ...t })), empty: !day.titles.length && (seenThatDay[date] || []).length > 0 });
       if (patient && !day.ok) result.unreadCalendar.push(date);
       if (!day.ok) {
-        const why = onDay ? 'couldn\'t read the SimplePractice calendar for this day' : 'couldn\'t open the SimplePractice calendar on this day';
+        const why = onDay ? `couldn't read the SimplePractice calendar for this day${day.why ? ` (${day.why})` : ''}` : 'couldn\'t open the SimplePractice calendar on this day';
         say(onStep, `⚠︎ ${date}: ${why} — not booking this day, so nothing is booked twice.`);
         for (const appt of byDate[date]) {
           result.failed += 1;
@@ -716,8 +731,8 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
         const trial = shareOut(existingPool.slice(), group, (a) => keys.get(a), ledger, { past: parseTargetDay(date) < new Date().setHours(0, 0, 0, 0) });
         const unclear = new Map();
         for (const [a, v] of trial) for (const e of (v && v.unclear) || []) unclear.set(e, a.patientName);
-        // The report can't be opened to see which therapy it is: those are checked by hand.
-        if (report || (offline && days.sp.get(date).report)) unclear.clear();
+        // Found from the report: not opened to see which therapy it is, but checked by hand.
+        if ((listed && unbilledRun) || (offline && days.sp.get(date).report)) unclear.clear();
         if (unclear.size && offline) return { ...result, needsBrowser: true };
         for (const [e, name] of unclear) {
           openedOne = true;
@@ -725,8 +740,12 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
           // A fresh calendar each time: any open appointment is left unsaved.
           await page.goto('about:blank').catch(() => {});
           const again = (await book.spNavigateToDate(page, date, onStep)) ? await book.spReadDay(page, date) : { ok: false, titles: [] };
-          const sameList = again.ok && again.titles.length === day.titles.length && again.titles.every((t, i) => t.title === day.titles[i].title);
-          e.therapy = sameList ? await book.readEntryTherapy(page, e.index, name, date).catch(() => null) : null;
+          // From the report, the calendar's own order differs: the entry is found by its title.
+          const nth = day.titles.slice(0, e.index).filter((t) => t.title === e.title).length;
+          const alike = again.titles.map((t, i) => ({ t: t.title, i })).filter((x) => x.t === e.title);
+          const sameList = again.ok && (listed ? alike.length === day.titles.filter((t) => t.title === e.title).length
+            : again.titles.length === day.titles.length && again.titles.every((t, i) => t.title === day.titles[i].title));
+          e.therapy = sameList ? await book.readEntryTherapy(page, listed ? alike[nth].i : e.index, name, date).catch(() => null) : null;
           say(onStep, e.therapy ? `  It's the ${e.therapy === 'private' ? 'private-pay' : e.therapy.toUpperCase()} visit.` : '  Couldn\'t tell which visit it is.');
           if (!e.therapy && sameList) await bookingSnapshot(page);
         }
@@ -742,8 +761,8 @@ async function runFullSync({ secrets, dates, providers, mainDoctors, selfPayClie
       }
       // The providers whose columns are on screen: someone left out of the calendar's team
       // list has appointments that can't be seen.
-      const onScreen = report ? [] : (day.columns || []).filter(isBilling);
-      if (unbilledRun && !report && !offline && day.titles.length && !onScreen.length) result.noColumns = true;
+      const onScreen = listed ? [] : (day.columns || []).filter(isBilling);
+      if (unbilledRun && !listed && !offline && day.titles.length && !onScreen.length) result.noColumns = true;
 
       const repeat = {};
       for (const appt of group) {

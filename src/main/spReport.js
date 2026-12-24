@@ -221,7 +221,7 @@ async function readOnScreen(page, dates) {
 
 /** Two lists of one day's appointments → everything either one shows, nothing twice. */
 function mergeTitles(a, b) {
-  const plain = (t) => String(t.title).toLowerCase().replace(/\s+/g, ' ').trim();
+  const plain = (t) => String(t.title).normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).sort().join(' ');
   const rest = b.slice();
   for (const t of a) { const i = rest.findIndex((x) => plain(x) === plain(t)); if (i >= 0) rest.splice(i, 1); }
   return [...a, ...rest];

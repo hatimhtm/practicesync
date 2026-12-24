@@ -1491,7 +1491,7 @@ function renderUnbilled() {
 
   const q = $('#uvSearch').value.trim().toLowerCase();
   const shown = rows.filter((r) => !q || `${r.patientName} ${r.therapist}`.toLowerCase().includes(q));
-  const badge = { added: '<span class="nf-badge ok">Added</span>', already: '<span class="nf-badge unk">Already there</span>', failed: '<span class="nf-badge late">Not added</span>', missing: '' };
+  const badge = { added: '<span class="nf-badge ok">Added</span>', already: '<span class="nf-badge unk">Already there, skipped</span>', skipped: '<span class="nf-badge due">May be there, skipped</span>', failed: '<span class="nf-badge late">Not added</span>', missing: '' };
   let day = '';
   const sp = (date) => { const d = ((u && u.days) || []).find((x) => x.date === date); return d && d.sp != null ? `<span class="uv-count">${d.visits} visits in Practice Fusion · ${d.sp} appointment${d.sp === 1 ? '' : 's'} seen in SimplePractice</span>` : ''; };
   $('#uvList').innerHTML = shown.map((r) => {
@@ -1601,14 +1601,14 @@ async function uvRun(kind, title, go) {
   uvRangeNote();
   toast(!r || !r.ok ? (r && r.error) || 'It stopped before finishing.'
     : kind === 'find' ? (r.count ? `${r.count} unbilled visit${r.count === 1 ? '' : 's'} found.` : 'Nothing is missing.')
-    : `${r.added} of ${r.asked} added.${r.error ? ` It stopped early: ${r.error}` : ''}`);
+    : `${r.added} of ${r.asked} added.${r.skipped ? ` ${r.skipped} skipped: already in SimplePractice, or may be.` : ''}${r.error ? ` It stopped early: ${r.error}` : ''}`);
 }
 $('#uvFindBtn').addEventListener('click', () => uvRun('find', 'Looking for unbilled visits…', () => window.api.unbilledFind({ start: isoToMDY($('#uvFrom').value), end: isoToMDY($('#uvTo').value) })));
 $('#uvAddBtn').addEventListener('click', () => {
   const ids = [...UV.picked];
   const picked = ((settings.unbilled && settings.unbilled.rows) || []).filter((r) => ids.includes(r.id));
   const names = picked.slice(0, 12).map((r) => `${r.date.slice(0, 5)}  ${r.patientName} (${r.therapist})`).join('\n') + (picked.length > 12 ? `\n…and ${picked.length - 12} more` : '');
-  if (!ids.length || !confirm(`Add ${ids.length} visit${ids.length === 1 ? '' : 's'} to SimplePractice?\n\n${names}\n\nEach day's calendar is checked again first, and anything already there is skipped.`)) return;
+  if (!ids.length || !confirm(`Add ${ids.length} visit${ids.length === 1 ? '' : 's'} to SimplePractice?\n\n${names}\n\nSimplePractice is checked again first. Anything already there is skipped, never added twice.`)) return;
   uvRun('add', `Adding ${ids.length} visit${ids.length === 1 ? '' : 's'}…`, () => window.api.unbilledAdd(ids));
 });
 

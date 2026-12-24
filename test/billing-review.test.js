@@ -450,6 +450,8 @@ async function testSyncFlow() {
     content: async () => `<html><body><div data-element="scheduler-selected-date">${heading(cur)}</div><table><tbody>${(SCHEDULE[key(cur)] || []).join('')}</tbody></table></body></html>`,
   };
   const context = { pages: () => [page], newPage: async () => page, close: async () => {} };
+  const spReport = require(path.join(__dirname, '..', 'src', 'main', 'spReport'));
+  spReport.readAttendance = async () => ({ ok: false, why: 'not in this test' });
   const saved = { pf: login.loginPracticeFusion, sp: login.loginSimplePractice, nav: book.spNavigateToDate, read: book.spReadDay, booking: book.bookAppointment };
   const booked = [];
   const daysRead = [];

@@ -108,7 +108,7 @@ const names = (rows) => rows.map((r) => `${r.patientName}/${r.discipline || '?'}
   calendar = freshCalendar(); calendar[D1].push({ title: 'Maxwell Example', clinician: CARYN });
   res = await run({ only: new Set([id('Max')]), save: true });
   after = ub.applyBooking(rec, res, [id('Max')]);
-  check('a similar name on the calendar → held, with the reason', booked.length === 0 && after.rows.find((r) => /Max/.test(r.patientName)).status === 'failed' && /same client/.test(after.rows.find((r) => /Max/.test(r.patientName)).note), after.rows);
+  check('a similar name on the calendar → held, with the reason', booked.length === 0 && after.rows.find((r) => /Max/.test(r.patientName)).status === 'skipped' && /same client/.test(after.rows.find((r) => /Max/.test(r.patientName)).note), after.rows);
 
   calendar = {};
   res = await run({ only: new Set([id('Max')]), save: true });
@@ -186,6 +186,30 @@ const names = (rows) => rows.map((r) => `${r.patientName}/${r.discipline || '?'}
   fromReport({ [D1]: ['Rowan PT Testerly', 'Rowan OT Testerly', 'Ida Placeholder & Max Example', 'Lou PT Latecancel'] });
   s = missingOn(await run({ findOnly: true }));
   check('one appointment for two people → neither is called missing', s.rows.length === 0, names(s.rows));
+  // Practice Fusion read a moment ago isn't read again, nor signed in to.
+  let signedIn = 0; const signIn = login.loginPracticeFusion; login.loginPracticeFusion = async () => { signedIn += 1; return { ok: true }; };
+  const kept = { pf: new Map(), sp: new Map() };
+  fromReport({ [D1]: ['Rowan PT Testerly'] }); readsLike([['Rowan PT Testerly']]);
+  await run({ findOnly: true, days: kept });
+  signedIn = 0; const steps = [];
+  await run({ only: new Set([id('Max'), id('Lou')]), save: true, pfRows: kept.pf, onStep: (t) => steps.push(t) });
+  check('adding uses what the check read: no second look at Practice Fusion', booked.length === 2 && signedIn === 0 && !steps.some((t) => /Reading Practice Fusion/.test(t)), [booked.length, signedIn]);
+  readsLike([null]);
+  await run({ only: new Set([id('Max')]), save: true, pfRows: kept.pf });
+  check('the calendar can\'t be read, the report can → still booked', booked.length === 1, booked);
+  readsLike([['Maxwell PT Example']]);
+  const held = ub.applyBooking(rec, await run({ only: new Set([id('Max')]), save: true, pfRows: kept.pf }), [id('Max')]);
+  check('may already be there → left out, not offered again', booked.length === 0 && held.rows.find((r) => /Max/.test(r.patientName)).status === 'skipped', booked);
+  // The ordinary sync reads the report too for days that have passed…
+  fromReport({ [D1]: everyone }); readsLike([null]);
+  await run({ save: true });
+  check('ordinary sync, past day: the report says all are there → nothing booked', booked.length === 0, booked);
+  // …but not for today, whose later appointments the report doesn't have yet.
+  const t0 = new Date(), TODAY = key(t0); let asked = 0; spReport.readAttendance = async () => { asked += 1; return { ok: false, why: '' }; };
+  SCHEDULE[TODAY] = [row('Max Example', 'Pat Teeson')]; readsLike([['Max PT Example']]);
+  let r3 = await run({ dates: [TODAY], findOnly: true });
+  check('today is read from the calendar', asked === 0 && r3.fromReport === true && missingOn(r3).rows.length === 0 && missingOn(r3).billed === 1, [asked, missingOn(r3)]);
+  delete SCHEDULE[TODAY]; login.loginPracticeFusion = signIn;
   spReport.readAttendance = async () => ({ ok: false, why: 'not in this test' });
   const lots = { outcomes: Array.from({ length: 8 }, (_, i) => ({ billable: true, date: D1, patientName: `P${i} Example`, therapist: 'Pat Teeson', discipline: 'PT', bookKey: `k${i}`, status: i < 6 ? 'unbilled' : 'already' })), dayCounts: { [D1]: 2 } };
   check('most of a day missing → that day is doubted', missingOn(lots).doubtDays.join() === D1);

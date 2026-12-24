@@ -64,7 +64,7 @@ function summarize(res, { start, end, at }, { prev = null, removed = [] } = {}) 
 const sameVisit = (a, b) => a.date === b.date && a.therapist === b.therapist && sameClient(a.patientName, b.patientName);
 
 /** Take visits off the list, or put them back. */
-const setRemoved = (record, ids, removed) => ({ ...record, rows: record.rows.map((r) => (!ids.includes(r.id) ? r : removed && r.status !== 'added' && r.status !== 'already' ? { ...r, status: 'removed' } : !removed && r.status === 'removed' ? { ...r, status: 'missing' } : r)) });
+const setRemoved = (record, ids, removed) => ({ ...record, rows: record.rows.map((r) => (!ids.includes(r.id) ? r : removed && r.status !== 'added' && r.status !== 'already' && r.status !== 'skipped' ? { ...r, status: 'removed' } : !removed && r.status === 'removed' ? { ...r, status: 'missing' } : r)) });
 
 /** Put a visit that isn't marked Seen on the list: the office says it happened. */
 function confirmVisit(record, id) {
@@ -132,7 +132,8 @@ function applyBooking(record, res, ids) {
     const o = got.get(r.id);
     if (!o) return { ...r, status: 'missing', note: 'Not added: the run didn\'t get to this visit. Try it again.' };
     if (o.status === 'booked') return { ...r, status: 'added', note: (o.warnings || []).join(' · ') };
-    if (o.status === 'already') return { ...r, status: 'already', note: 'It was already on the SimplePractice calendar, so it wasn\'t added again.' };
+    if (o.status === 'already') return { ...r, status: 'already', note: 'It was already in SimplePractice, so it wasn\'t added again.' };
+    if (o.status === 'possible_duplicate') return { ...r, status: 'skipped', note: o.reason };
     return { ...r, status: 'failed', note: o.reason || 'It couldn\'t be added.' };
   });
   return { ...record, rows };

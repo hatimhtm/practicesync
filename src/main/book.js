@@ -19,6 +19,8 @@
 const presets = require('./presets');
 const liveEngine = require('./liveEngine');
 const { dismissPopups } = require('./login');
+/** The on-screen cursor follows along; nothing waits for it to arrive. */
+const glide = (page, sel) => { Promise.resolve(liveEngine.stage(page, 'moveTo', sel)).catch(() => {}); };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (onStep, m) => { try { if (typeof onStep === 'function') onStep(m); } catch {} };
@@ -178,7 +180,7 @@ async function selectClinician(page, S, doctor, onStep) {
     for (const t of triggers) {
       const el = await page.$(t).catch(() => null);
       if (!el) continue;
-      await liveEngine.stage(page, 'moveTo', t).catch(() => {});
+      glide(page, t);
       await el.click({ timeout: 3000 }).catch(async () => { try { await el.evaluate((e) => e.click()); } catch {} });
       opened = true;
       break;
@@ -304,7 +306,7 @@ async function selectClient(page, S, appointment, onStep) {
       const trig = await page.waitForSelector(S.clientTrigger, { timeout: 6000 }).catch(() => null);
       if (!trig) return { ok: false, reason: 'not_found', seen };
       await liveEngine.ensureStage(page);
-      await liveEngine.stage(page, 'moveTo', S.clientTrigger);
+      glide(page, S.clientTrigger);
       await trig.click({ timeout: 3000 }).catch(() => {});
       // CRITICAL: wait for the search box to actually be ready before typing, or the
       // keystrokes go nowhere and the option list never appears (the "skipped" bug).
@@ -606,7 +608,7 @@ async function bookAppointment(page, appointment, { onStep, dryRun = true, overr
   // 2) DATE (verified) — MM/DD/YYYY, and the start TIME from Practice Fusion.
   const mdy = toMDY(appointment.date);
   if (mdy && await page.$(S.dateField)) {
-    await liveEngine.stage(page, 'moveTo', S.dateField);
+    glide(page, S.dateField);
     await page.fill(S.dateField, '').catch(() => {});
     await page.type(S.dateField, mdy, { delay: 14 }).catch(() => {});
     await page.keyboard.press('Tab').catch(() => {});
@@ -614,7 +616,7 @@ async function bookAppointment(page, appointment, { onStep, dryRun = true, overr
     say(onStep, `Date: ${mdy}`);
   }
   if (appointment.time && await page.$(S.startTimeField)) {
-    await liveEngine.stage(page, 'moveTo', S.startTimeField);
+    glide(page, S.startTimeField);
     await page.fill(S.startTimeField, '').catch(() => {});
     await page.type(S.startTimeField, appointment.time, { delay: 14 }).catch(() => {});
     await page.keyboard.press('Tab').catch(() => {});
@@ -676,7 +678,7 @@ async function bookAppointment(page, appointment, { onStep, dryRun = true, overr
   // closes SimplePractice's dialog.)
   const save = await page.$(S.saveButton);
   if (!save) return { ok: false, error: 'Save button not found.' };
-  await liveEngine.stage(page, 'moveTo', S.saveButton);
+  glide(page, S.saveButton);
   if (await save.isDisabled().catch(() => false)) return { ok: false, error: 'Save is disabled — a required field did not fill (client/clinician/service). Re-check on this account.' };
   say(onStep, `Saving ${appointment.patientName}…`);
   await save.click({ timeout: 6000 }).catch(async () => { try { await save.evaluate((el) => el.click()); } catch {} });
@@ -843,7 +845,7 @@ async function spNavigateToDate(page, date, onStep, { stay = false, away = false
       dir = want < r.start ? -1 : 1;
     }
     const btn = dir > 0 ? C.nextDay : C.prevDay;
-    await liveEngine.stage(page, 'moveTo', btn).catch(() => {});
+    glide(page, btn);
     await page.click(btn, { timeout: 4000 }).catch(() => {});
     await sleep(450);
     await dismissPopups(page);
@@ -922,6 +924,7 @@ function collectDayTitles({ grid, appt, iso, pick = -1 }) {
  * looks empty or half empty, and its visits look unbilled. → quiet(): nothing loading.
  */
 const traffic = new WeakMap();
+const CHATTY_MS = 10000; // SimplePractice's page never goes fully quiet: wait this long at most
 // A request open this long, at an address that has never answered, is a live connection and
 // not the calendar loading. One that has answered before is always waited for.
 const timing = { liveMs: 40000 };
@@ -985,7 +988,9 @@ async function readHidden(page, counts, titles) {
   return out;
 }
 
-async function spReadDay(page, date) {
+/** `quick`: a second look beside the Attendance report, which already has the whole day.
+ *  No waiting for the page to go quiet, and hidden ones are left to the report. */
+async function spReadDay(page, date, { quick = false } = {}) {
   const C = presets.SP.calendar;
   const want = date ? targetDay(date) : null;
   const iso = want ? isoDay(want) : '';
@@ -999,11 +1004,18 @@ async function spReadDay(page, date) {
     if (!r || +r.start !== +r.end || +r.start !== +want) return { ok: false, titles: [] };
   }
   let last = null, steady = 0;
-  const net = watchTraffic(page);
-  for (let i = 0; i < 95 && steady < 2; i++) {
-    await sleep(600);
+  const net = quick ? null : watchTraffic(page);
+  const began = Date.now();
+  // Never quiet on an earlier day: don't spend the whole wait again on each one.
+  const patience = net && net.chatty ? CHATTY_MS / 2 : CHATTY_MS;
+  let need = 2;
+  for (let i = 0; i < (quick ? 8 : 60) && steady < need; i++) {
+    await sleep(quick ? 400 : 600);
     // Still loading: a list that isn't changing yet proves nothing.
-    if (net && !net.quiet()) { last = null; steady = 0; continue; }
+    if (net && !net.quiet()) {
+      if (Date.now() - began < patience) { last = null; steady = 0; continue; }
+      net.chatty = true; need = 4; // still busy: the list itself has to hold still for longer
+    }
     let titles;
     try {
       titles = await page.evaluate(collectDayTitles, { grid: C.grid, appt: C.apptTitle, iso });
@@ -1012,15 +1024,16 @@ async function spReadDay(page, date) {
     const sig = titles.map((t) => `${t.title}@${t.clinician}`).sort().join('\n');
     steady = sig === last ? steady + 1 : 0;
     last = sig;
-    if (steady >= 2) {
+    if (steady >= need) {
       const columns = await page.evaluate(() => [...document.querySelectorAll('.fc-col-header-cell, .fc-resource')].map((e) => (e.innerText || '').trim()).filter(Boolean)).catch(() => []);
       const more = await page.evaluate(markMoreLinks, { grid: C.grid, iso, appt: C.apptTitle }).catch(() => null);
+      if (quick) return { ok: true, titles, columns: [] };
       if (!Array.isArray(more) || !more.length) return more ? { ok: true, titles, columns: Array.isArray(columns) ? columns : [] } : { ok: false, titles: [] };
       const hidden = await readHidden(page, more, titles);
-      return hidden ? { ok: true, titles: [...titles, ...hidden], columns: Array.isArray(columns) ? columns : [] } : { ok: false, titles: [], hidden: true };
+      return hidden ? { ok: true, titles: [...titles, ...hidden], columns: Array.isArray(columns) ? columns : [] } : { ok: false, titles: [], why: 'some appointments are behind a “more” link that didn\'t open' };
     }
   }
-  return { ok: false, titles: [] };
+  return { ok: false, titles: [], why: 'the list kept changing' };
 }
 
 /**

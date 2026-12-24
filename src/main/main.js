@@ -940,7 +940,8 @@ function registerIpc() {
     const creds = store.getCreds();
     if (!creds.practiceFusion.password || !creds.simplePractice.password) return { ok: false, error: 'Add your Practice Fusion and SimplePractice logins first (Connection).' };
     unbilledRunning = true;
-    if (opts.save) daysRead = patientCheck.newDayCache();
+    // Booking changes SimplePractice, not Practice Fusion: what was read there is kept.
+    if (opts.save) daysRead = { ...patientCheck.newDayCache(), pf: daysRead.pf, at: daysRead.at };
     const onStep = (text) => sendToRenderer(channel, { text, at: nowISO() });
     sendToRenderer(channel, { text: title, at: nowISO(), reset: true });
     try {
@@ -986,9 +987,11 @@ function registerIpc() {
   ipcMain.handle('unbilled:find', async (_e, opts = {}) => {
     const d = unbilled.checkDates(expandDates(opts.start, opts.end || opts.start));
     if (!d.ok) return d;
-    const res = await unbilledRun(`Looking for unbilled visits, ${d.dates[0]} → ${d.dates[d.dates.length - 1]}…`, { dates: d.dates, findOnly: true, save: false });
+    const days = patientCheck.newDayCache();
+    const res = await unbilledRun(`Looking for unbilled visits, ${d.dates[0]} → ${d.dates[d.dates.length - 1]}…`, { dates: d.dates, findOnly: true, save: false, days });
     // A run that broke off part-way isn't a result: "nothing missing" would be wrong.
     if (!res.ok || res.error) return { ok: false, error: res.error || 'The check stopped.' };
+    days.at = Date.now(); daysRead = days;
     const record = unbilled.summarize(res, { start: d.dates[0], end: d.dates[d.dates.length - 1], at: nowISO() }, { prev: store.load().unbilled, removed: store.load().unbilledRemoved || [] });
     store.save({ unbilled: record });
     const count = record.rows.filter((r) => r.status === 'missing').length;
@@ -1023,15 +1026,16 @@ function registerIpc() {
     const iso = (d) => `${d.slice(6)}${d.slice(0, 2)}${d.slice(3, 5)}`;
     const dates = [...new Set(rows.map((r) => r.date))].sort((a, b) => iso(a).localeCompare(iso(b)));
     const extras = rows.filter((r) => r.manual).map((r) => ({ id: r.id, date: r.date, patientName: r.patientName, therapist: r.therapist }));
-    const res = await unbilledRun(`Adding ${rows.length} visit${rows.length === 1 ? '' : 's'} to SimplePractice…`, { dates, only: new Set(keys), extras, save: true });
+    const res = await unbilledRun(`Adding ${rows.length} visit${rows.length === 1 ? '' : 's'} to SimplePractice…`, { dates, only: new Set(keys), extras, save: true, pfRows: Date.now() - daysRead.at < patientCheck.KEEP_MS ? daysRead.pf : null });
     if (!res.outcomes) return { ok: false, error: res.error || 'Nothing was added.' };
     const outcomes = unbilled.pickedOutcomes(res, keys);
     recordRunAlerts({ outcomes });
     const next = unbilled.applyBooking(store.load().unbilled || record, res, keys);
     store.save({ unbilled: next });
     const added = outcomes.filter((o) => o.status === 'booked').length;
-    notify(`${added} of ${rows.length} visit${rows.length === 1 ? '' : 's'} added to SimplePractice.`);
-    return { ok: true, added, asked: rows.length, error: res.error || '' };
+    const skipped = outcomes.filter((o) => o.status === 'already' || o.status === 'possible_duplicate').length;
+    notify(`${added} of ${rows.length} visit${rows.length === 1 ? '' : 's'} added to SimplePractice.${skipped ? ` ${skipped} skipped: already there, or may be.` : ''}`);
+    return { ok: true, added, skipped, asked: rows.length, error: res.error || '' };
   });
   // NOTES FOLLOW-UP — Seen visits with no note yet; reminders to each therapist.
   ipcMain.handle('notes:run', async (_e, opts = {}) => {
