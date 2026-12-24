@@ -14,6 +14,7 @@ const { planAppointments } = require('./automation');
 const { formatCodes, isNonPatient, payerStatusFor } = require('./model');
 
 const MAX_DAYS = 31;       // per check
+const READER = 2;          // lists made before this could call booked visits missing
 const MAX_BACK_DAYS = 110; // the SimplePractice calendar is walked back a day at a time
 
 const dayOf = (mdy) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(mdy || ''); return m ? new Date(+m[3], +m[1] - 1, +m[2]) : null; };
@@ -40,12 +41,16 @@ function summarize(res, { start, end, at }, { prev = null, removed = [] } = {}) 
   const happened = (res.outcomes || []).filter((o) => o.billable);
   const byDay = (a, b) => dayOf(a.date) - dayOf(b.date) || a.patientName.localeCompare(b.patientName);
   const off = new Set(removed);
-  const asRow = (o) => ({ ...visitRow(o), status: off.has(o.bookKey) ? 'removed' : 'missing', note: (o.warnings || []).join(' · ') });
+  const asRow = (o) => ({ ...visitRow(o), status: off.has(o.bookKey) ? 'removed' : 'missing', note: (o.warnings || []).join(' · '), ...(o.doubt ? { doubt: true } : {}) });
   const rows = happened.filter((o) => o.status === 'unbilled').map(asRow);
   const seenNow = [...(res.outcomes || [])].filter((o) => o.billable || o.status === 'already');
   const kept = ((prev && prev.rows) || []).filter((r) => r.manual && (r.status === 'missing' || r.status === 'failed') && !seenNow.some((o) => sameVisit(o, r)));
+  // Most of a full day missing is more often a calendar that didn't show everything
+  // than a day nobody booked: those aren't ticked until the office has looked.
+  const days = [...new Set(happened.map((o) => o.date))].map((date) => ({ date, visits: happened.filter((o) => o.date === date).length, missing: rows.filter((r) => r.date === date && r.status === 'missing').length, sp: (res.dayCounts || {})[date] }));
   return {
-    at, start, end,
+    at, start, end, reader: READER, days, noColumns: !!res.noColumns,
+    doubtDays: days.filter((d) => d.missing >= 5 && d.missing > d.visits / 2).map((d) => d.date),
     rows: [...rows, ...kept].sort(byDay),
     look: happened.filter((o) => PROBLEM.has(o.status)).sort(byDay).map((o) => ({ ...visitRow(o), reason: o.reason })),
     checked: happened.length,
@@ -69,6 +74,23 @@ function confirmVisit(record, id) {
 }
 const sorted = (rows) => rows.slice().sort((a, b) => dayOf(a.date) - dayOf(b.date) || a.patientName.localeCompare(b.patientName));
 
+/** Put missing visits found on Patient Check on the list. One already there isn't repeated. */
+function addFound(record, found, at) {
+  const dates = found.map((r) => r.date).sort((a, b) => dayOf(a) - dayOf(b));
+  const base = record || { reader: READER, at, start: dates[0], end: dates[dates.length - 1], rows: [], look: [], notSeen: [], checked: 0, billed: 0, unreadDays: [], emptyDays: [] };
+  const rows = base.rows.slice();
+  const ids = [];
+  for (const f of found) {
+    const row = { id: f.id, date: f.date, time: f.pf.time || '', patientName: f.pf.patientName, therapist: f.pf.therapist, discipline: f.discipline, what: f.what, lateCancel: f.lateCancel, status: 'missing', note: f.note || '' };
+    const i = rows.findIndex((r) => r.id === f.id || (r.manual && r.status !== 'added' && sameVisit(r, row)));
+    if (i === -1) { rows.push(row); ids.push(row.id); continue; }
+    // Its calendar has just been read again and it isn't there: open it for adding again.
+    rows[i] = { ...rows[i], status: 'missing' };
+    ids.push(rows[i].id);
+  }
+  return { ids, record: { ...base, rows: sorted(rows) } };
+}
+
 /** Add a visit by hand: { patientName, therapist, date }. It's planned like any other, so
  *  the page shows the codes it would get. */
 function addVisit(record, { patientName, therapist, date }, { providers, mainDoctors, clientPayers = [], singleBilling = null, at = '', now = new Date() }) {
@@ -80,7 +102,7 @@ function addVisit(record, { patientName, therapist, date }, { providers, mainDoc
   if (!(providers || []).some((p) => p.name === therapist)) return no('Pick the therapist.');
   const d = checkDates([date], now);
   if (!d.ok) return no(d.error);
-  const base = record || { at, start: date, end: date, rows: [], look: [], notSeen: [], checked: 0, billed: 0, unreadDays: [], emptyDays: [] };
+  const base = record || { reader: READER, at, start: date, end: date, rows: [], look: [], notSeen: [], checked: 0, billed: 0, unreadDays: [], emptyDays: [] };
   const visit = { patientName: name, therapist, date };
   const there = base.rows.find((r) => sameVisit(r, visit));
   if (there && there.status === 'removed') return { ok: true, id: there.id, record: setRemoved(base, [there.id], false) };
@@ -116,4 +138,4 @@ function applyBooking(record, res, ids) {
   return { ...record, rows };
 }
 
-module.exports = { setRemoved, confirmVisit, addVisit, MAX_DAYS, MAX_BACK_DAYS, checkDates, summarize, applyBooking, pickedOutcomes };
+module.exports = { addFound, setRemoved, confirmVisit, addVisit, MAX_DAYS, MAX_BACK_DAYS, checkDates, summarize, applyBooking, pickedOutcomes };

@@ -48,6 +48,7 @@ const DEFAULTS = {
   notesCheck: null,         // last check: { at, start, end, trigger, notes:[{ date, time, patientName, therapist, note, dueAt, overdue }] }
   unbilled: null,           // last Unbilled visits check: { at, start, end, rows:[missing visits], look:[to check], checked, billed, … }
   unbilledRemoved: [],      // visits the office took off that list: they stay off in later checks
+  patientCheck: null,       // last Patient Check: { patientName, start, end, rows:[visit by visit, both systems], counts, … }
   notesDaily: false,        // run the check automatically every day at notesDailyTime
   notesDailyTime: '17:30',
   notesLookbackDays: 7,     // the daily check covers today and the days before it

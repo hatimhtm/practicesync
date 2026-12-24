@@ -6,6 +6,9 @@
 const path = require('path');
 const src = (f) => require(path.join(__dirname, '..', 'src', 'main', f));
 const sync = src('sync'), book = src('book'), login = src('login'), presets = src('presets'), m = src('model'), ub = src('unbilled');
+// Both websites are stood in for and answer at once: the pauses between steps can be short.
+const realTimeout = global.setTimeout;
+global.setTimeout = (f, ms, ...a) => realTimeout(f, (ms || 0) / 10, ...a);
 let pass = 0, fail = 0;
 const check = (name, ok, got) => { if (ok) pass += 1; else fail += 1; console.log(`  ${ok ? '✓' : '✗'} ${name}${!ok && got !== undefined ? ` — got ${JSON.stringify(got)}` : ''}`); };
 
@@ -121,6 +124,57 @@ const names = (rows) => rows.map((r) => `${r.patientName}/${r.discipline || '?'}
   check('adding them again books none', booked.length === 0, booked);
   res = await run({ dates: [D1, D2], findOnly: true });
   check('and a new check finds nothing missing', ub.summarize(res, { start: D1, end: D2, at: '' }).rows.length === 0);
+
+  console.log('# a booked visit must not be called missing');
+  const realRead = book.spReadDay, realContent = page.content;
+  const readsLike = (lists) => { let i = 0; book.spReadDay = async () => { const l = lists[Math.min(i++, lists.length - 1)]; return l ? { ok: true, titles: l.map((title) => ({ title, clinician: CARYN })) } : { ok: false, titles: [] }; }; return () => i; };
+  const everyone = ['Rowan PT Testerly', 'Rowan OT Testerly', 'Ida PT Placeholder', 'Max PT Example', 'Lou PT Latecancel', 'Una PT Pending'];
+  const missingOn = (r) => ub.summarize(r, { start: D1, end: D1, at: '' });
+  let n = readsLike([everyone.slice(0, 2), everyone, everyone]);
+  let s = missingOn(await run({ findOnly: true }));
+  check('half a calendar first, all of it after → nothing missing', s.rows.length === 0 && n() === 3, [names(s.rows), n()]);
+  readsLike([everyone.slice(0, 1), everyone.slice(0, 2), everyone.slice(0, 3), everyone.slice(0, 4)]);
+  s = missingOn(await run({ findOnly: true }));
+  check('a calendar that never reads the same twice → check by hand, not missing', s.rows.length === 0 && s.look.length > 0, names(s.rows));
+  n = readsLike([everyone.slice(0, 3), everyone]);
+  await run({ only: new Set([id('Max')]), save: true });
+  check('adding: a booked visit the first read missed isn\'t booked twice', booked.length === 0 && n() === 3, booked);
+  readsLike([['Rowan PT Testerly', 'Rowan SLP Testerly', ...everyone.slice(2)]]);
+  s = missingOn(await run({ findOnly: true }));
+  check('their appointment saved as another therapy → check by hand, not missing', s.rows.length === 0 && s.look.some((r) => /Rowan/.test(r.patientName) && /another therapy/.test(r.reason)), [names(s.rows), names(s.look)]);
+  readsLike([['Rowan PT Testerly', ...everyone.slice(2)]]);
+  s = missingOn(await run({ findOnly: true }));
+  check('really missing is still listed, with what each side showed', names(s.rows) === 'Rowan Testerly/OT' && s.days[0].sp === 5 && !s.doubtDays.length, [names(s.rows), s.days]);
+  for (const [title, how] of [['Elizabeth PT Testerly', 'another first name'], ['Rowan Q OT Testerly', '']]) {
+    readsLike([['Rowan PT Testerly', title, ...everyone.slice(2)]]);
+    s = missingOn(await run({ findOnly: true }));
+    check(`“${title}” on the calendar and nobody's → the OT isn't called missing`, s.rows.length === 0 && (!how || s.look.some((r) => r.reason.includes(how))), [names(s.rows), names(s.look)]);
+  }
+  check('the same name spelled another way is the same client', [["Ana PT Pena", 'Ana Peña'], ['Shane OBrien', "Shane O'Brien"], ['Ana MacDonald', 'Ana Mac Donald']].every(([a, b]) => sync.sameClient(a, b)) && !sync.sameClient('Ana Pena', 'Eva Pena'));
+  readsLike([['Rowan PT Testerly', ...everyone.slice(2)]]);
+  s = missingOn(await run({ findOnly: true, bookedVisits: [id('Rowan')] }));
+  check('booked by this app before, not found now → listed, but flagged and not ticked', s.rows.length === 1 && s.rows[0].doubt === true && /booked this visit before/.test(s.rows[0].note), s.rows);
+  book.spReadDay = async () => ({ ok: true, columns: [CARYN], titles: ['Rowan PT Testerly', ...everyone.slice(2)].map((title) => ({ title, clinician: CARYN })) });
+  s = missingOn(await run({ findOnly: true }));
+  check('the therapist\'s own provider isn\'t on screen → flagged', s.rows.length === 1 && s.rows[0].doubt === true && /wasn't showing/.test(s.rows[0].note), s.rows);
+  book.spReadDay = async () => ({ ok: true, columns: [MAINS[1].name], titles: ['Rowan PT Testerly', ...everyone.slice(2)].map((title) => ({ title, clinician: '' })) });
+  s = missingOn(await run({ findOnly: true }));
+  check('the one provider isn\'t on screen → flagged too', s.rows.length === 1 && s.rows[0].doubt === true && s.rows[0].note.includes(CARYN), s.rows);
+  const lots = { outcomes: Array.from({ length: 8 }, (_, i) => ({ billable: true, date: D1, patientName: `P${i} Example`, therapist: 'Pat Teeson', discipline: 'PT', bookKey: `k${i}`, status: i < 6 ? 'unbilled' : 'already' })), dayCounts: { [D1]: 2 } };
+  check('most of a day missing → that day is doubted', missingOn(lots).doubtDays.join() === D1);
+  let stale = 2; const old = [row('Ann Stale', 'Pat Teeson'), row('Bo Stale', 'Pat Teeson'), row('Cy Stale', 'Pat Teeson')].join('');
+  const keep = SCHEDULE[D3], keep1 = SCHEDULE[D2]; SCHEDULE[D3] = [old];
+  page.content = async () => (key(cur) === D2 && stale-- > 0 ? `<table><tbody>${old}</tbody></table>` : realContent());
+  readsLike([['Ann PT Stale', 'Bo PT Stale', 'Cy PT Stale', 'Eve PT Empty']]);
+  let r2 = await run({ dates: [D2, D3], findOnly: true });
+  check('Practice Fusion still showing the other day\'s list → waited for', names(r2.outcomes.filter((o) => o.date === D2 && o.bookKey)) === 'Eve Empty/PT', r2.outcomes.filter((o) => o.date === D2).map((o) => o.patientName));
+  stale = 1e9; r2 = await run({ dates: [D2, D3], findOnly: true });
+  check('…and if it never changes, the day is "not checked"', r2.unreadDays.join() === D2 && !r2.outcomes.some((o) => o.date === D2), r2.unreadDays);
+  const WEEK = '10/30/2026'; stale = 0; SCHEDULE[WEEK] = [old];
+  r2 = await run({ dates: [WEEK, D3], findOnly: true });
+  check('the same list a week apart is two real days', !r2.unreadDays.length && r2.outcomes.some((o) => o.date === WEEK), r2.unreadDays);
+  delete SCHEDULE[WEEK];
+  SCHEDULE[D3] = keep; SCHEDULE[D2] = keep1; page.content = realContent; book.spReadDay = realRead;
 
   console.log('# checking the list first: take off, put back, add');
   const ctx = { providers: ROSTER, mainDoctors: MAINS, clientPayers: CLIENTS, singleBilling: ONE, now: new Date(2026, 10, 10) };

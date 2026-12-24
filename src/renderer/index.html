@@ -32,6 +32,7 @@
         <button class="nav-item" data-view="clients"><span class="dot"></span> Clients <span class="nav-count" id="clientsCount"></span></button>
         <button class="nav-item" data-view="charts"><span class="dot"></span> Chart Review <span class="nav-badge hidden" id="chartBadge">0</span></button>
         <button class="nav-item" data-view="notes"><span class="dot"></span> Notes Follow-up <span class="nav-badge hidden" id="notesBadge">0</span></button>
+        <button class="nav-item" data-view="patient"><span class="dot"></span> Patient Check</button>
         <button class="nav-item" data-view="unbilled"><span class="dot"></span> Unbilled Visits <span class="nav-badge hidden" id="unbilledBadge">0</span></button>
         <button class="nav-item" data-view="connect"><span class="dot"></span> Connection</button>
         <button class="nav-item" data-view="ai"><span class="dot"></span> AI Engine</button>
@@ -425,6 +426,56 @@
         </div>
 
         <div class="card hidden" id="nfLogCard"><div id="nfLogList"></div></div>
+      </section>
+
+      <section class="view hidden" data-view="patient">
+        <header class="view-head">
+          <h1>Patient Check</h1>
+          <p class="muted">One patient's visits over the period you choose, <strong>Practice Fusion beside SimplePractice</strong>. It's about the visits, not the money, and it only looks: nothing is changed in either one.</p>
+        </header>
+
+        <div class="card pck-search">
+          <div class="pck-bar">
+            <input type="text" id="pckName" list="pckNames" placeholder="Patient's first and last name" autocomplete="off" aria-label="Patient's name" />
+            <datalist id="pckNames"></datalist>
+            <button class="btn btn-primary" id="pckBtn">Check visits</button>
+          </div>
+          <div class="cr-range-row">
+            <label class="cr-date"><span>From</span><input type="date" id="pckFrom" /></label>
+            <label class="cr-date"><span>To</span><input type="date" id="pckTo" /></label>
+            <div class="seg seg-sm" id="pckPresets">
+              <button data-p="30">Last 30 days</button>
+              <button data-p="month">This month</button>
+              <button data-p="last">Last month</button>
+              <button data-p="90">Last 90 days</button>
+            </div>
+          </div>
+          <p class="muted cr-range-note" id="pckNote"></p>
+        </div>
+
+        <div class="card live-card hidden" id="pckLive">
+          <div class="card-k" style="margin:0">Live</div>
+          <div class="nf-phase" id="pckPhase">Starting…</div>
+          <details class="nf-steps"><summary>Every step</summary><div class="live-log" id="pckLog"></div></details>
+        </div>
+
+        <div id="pckResult" class="hidden">
+          <div class="card pck-head">
+            <div class="pck-title"><div><div class="pck-name" id="pckWho"></div><div class="muted nf-help" id="pckWhen"></div></div><button class="btn" id="pckAgain">Read again</button></div>
+            <div class="pck-stats" id="pckStats"></div>
+            <div class="pck-verdict" id="pckVerdict"></div>
+          </div>
+          <div class="nf-notin hidden" id="pckWarn"></div>
+          <div class="card" id="pckCard">
+            <div class="uv-tools">
+              <div class="seg seg-sm" id="pckFilter"><button data-f="all">All</button><button data-f="fix">Differences</button></div>
+              <span class="pck-gap"></span>
+              <button class="btn btn-primary" id="pckSend">Send to Unbilled Visits</button>
+            </div>
+            <div class="pck-row pck-cols"><span></span><span>Date</span><span>Practice Fusion</span><span>SimplePractice</span><span>Result</span></div>
+            <div id="pckRows"></div>
+          </div>
+        </div>
       </section>
 
       <section class="view hidden" data-view="unbilled">

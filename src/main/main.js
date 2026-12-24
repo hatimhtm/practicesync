@@ -31,6 +31,7 @@ const updater = require('./updater');
 const mailer = require('./mailer');
 const notes = require('./notesFollowUp');
 const unbilled = require('./unbilled');
+const patientCheck = require('./patientCheck');
 
 let mainWindow = null;
 let tray = null;
@@ -40,6 +41,7 @@ let chartReviewRunning = false;
 let notesRunning = false;
 let syncRunning = false;
 let unbilledRunning = false;
+let daysRead = patientCheck.newDayCache(); // what the last check read, for the next name on Patient Check
 const BUSY = 'Another run is using Practice Fusion or SimplePractice. Try again when it finishes.';
 const APP_NAME = 'Hope Billing Assistant'; // display name (see INTERNAL_NAME above)
 
@@ -262,6 +264,7 @@ function mdy(d) { return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(
 async function performWindowSync(trigger = 'manual') {
   if (unbilledRunning) { const r = { ok: false, error: BUSY, at: nowISO() }; sendToRenderer('run-finished', r); return r; }
   syncRunning = true;
+  daysRead = patientCheck.newDayCache();
   try {
     const s = store.load();
     const creds = store.getCreds();
@@ -857,6 +860,7 @@ function registerIpc() {
     sendToRenderer('live-step', { text: `Starting sync for ${dates.join(', ')}…`, at: nowISO(), reset: true });
     const onStep = (text) => sendToRenderer('live-step', { text, at: nowISO() });
     syncRunning = true;
+    daysRead = patientCheck.newDayCache();
     let res;
     try { res = await runFullSync({ secrets: creds, dates, providers, mainDoctors, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], onBooked: recordBooking, singleBilling: s.singleBilling, save: !!opts.save, overrides: s.spFieldOverrides, onStep }); }
     finally { syncRunning = false; }
@@ -930,14 +934,15 @@ function registerIpc() {
   });
   // UNBILLED VISITS — visits that happened but aren't in SimplePractice: find them
   // (books nothing), then add the ones the office picks, through the sync itself.
-  const unbilledRun = async (title, opts) => {
+  const unbilledRun = async (title, opts, channel = 'unbilled-step') => {
     if (unbilledRunning || syncRunning || notesRunning || chartReviewRunning || scheduler.isRunning) return { ok: false, error: BUSY };
     const s = store.load();
     const creds = store.getCreds();
     if (!creds.practiceFusion.password || !creds.simplePractice.password) return { ok: false, error: 'Add your Practice Fusion and SimplePractice logins first (Connection).' };
     unbilledRunning = true;
-    const onStep = (text) => sendToRenderer('unbilled-step', { text, at: nowISO() });
-    sendToRenderer('unbilled-step', { text: title, at: nowISO(), reset: true });
+    if (opts.save) daysRead = patientCheck.newDayCache();
+    const onStep = (text) => sendToRenderer(channel, { text, at: nowISO() });
+    sendToRenderer(channel, { text: title, at: nowISO(), reset: true });
     try {
       return await runFullSync({
         secrets: creds, clientPayers: s.clientPayers || [], bookedVisits: s.bookedVisits || [], singleBilling: s.singleBilling, overrides: s.spFieldOverrides,
@@ -948,6 +953,36 @@ function registerIpc() {
     } catch (e) { return { ok: false, error: (e && e.message) || String(e) }; }
     finally { unbilledRunning = false; }
   };
+  // PATIENT CHECK — one client's visits in a period, Practice Fusion beside SimplePractice.
+  // Reads only. A period read once answers the next name without opening Chrome again.
+  ipcMain.handle('patient:check', async (_e, opts = {}) => {
+    const name = String(opts.name || '').trim().replace(/\s+/g, ' ');
+    if (!name) return { ok: false, error: 'Type the patient\'s name.' };
+    const d = patientCheck.periodDates(opts.start, opts.end);
+    if (!d.ok) return d;
+    const run = { dates: d.dates, findOnly: true, save: false, patient: name };
+    let res = null;
+    if (!opts.fresh && patientCheck.covers(daysRead, d.dates)) res = await unbilledRun(`Looking up ${name}…`, { ...run, days: daysRead, offline: true }, 'patient-step');
+    if (!res || res.needsBrowser) {
+      const days = patientCheck.newDayCache();
+      res = await unbilledRun(`Checking ${name}, ${d.dates[0]} to ${d.dates[d.dates.length - 1]}…`, { ...run, days }, 'patient-step');
+      if (res.ok && !res.error) { days.at = Date.now(); daysRead = days; }
+    }
+    if (!res.ok || res.error) return { ok: false, error: res.error || 'The check stopped.' };
+    const record = patientCheck.compare(res, { patientName: name, start: d.dates[0], end: d.dates[d.dates.length - 1], at: nowISO(), readAt: new Date(daysRead.at).toISOString() });
+    record.similar = patientCheck.similarNames(daysRead, d.dates, name);
+    store.save({ patientCheck: record });
+    return { ok: true };
+  });
+  // Missing visits found there go to Unbilled Visits, where the list is checked before booking.
+  ipcMain.handle('patient:toUnbilled', (_e, { ids = [] } = {}) => {
+    const s = store.load();
+    const rows = ((s.patientCheck && s.patientCheck.rows) || []).filter((r) => r.kind === 'missing' && r.id && ids.includes(r.id));
+    if (!rows.length) return { ok: false, error: 'Pick at least one visit.' };
+    const r = unbilled.addFound(s.unbilled, rows, nowISO());
+    store.save({ unbilled: r.record, unbilledRemoved: (s.unbilledRemoved || []).filter((id) => !r.ids.includes(id)) });
+    return { ok: true, ids: r.ids };
+  });
   ipcMain.handle('unbilled:find', async (_e, opts = {}) => {
     const d = unbilled.checkDates(expandDates(opts.start, opts.end || opts.start));
     if (!d.ok) return d;

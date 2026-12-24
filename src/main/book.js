@@ -804,18 +804,22 @@ async function visibleCalendarDays(page) {
  * Month view: it reads the dates the grid itself shows (FullCalendar tags each
  * day with data-date), falling back to the toolbar title. Returns true only once
  * the day is on screen; if it can't get there, says what SimplePractice showed.
+ * `away` (with `stay`): leave the day and come back, so its appointments load again.
  */
-async function spNavigateToDate(page, date, onStep, { stay = false } = {}) {
+async function spNavigateToDate(page, date, onStep, { stay = false, away = false } = {}) {
   const C = presets.SP.calendar;
   const want = targetDay(date);
   if (!want) return false;
   const wantIso = isoDay(want);
   // `stay`: already on the calendar (reading many days, nothing opened) — walk on from there.
   const here = stay && page.url().split(/[?#]/)[0].startsWith(presets.SP.calendarUrl.split(/[?#]/)[0]) && (await page.$(C.title));
+  if (!here) watchTraffic(page);
   if (!here) await page.goto(presets.SP.calendarUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
   await dismissPopups(page);
   await page.waitForSelector(C.title, { timeout: 8000 }).catch(() => {});
   await sleep(600);
+  watchTraffic(page);
+  if (here && away) { await page.click(C.nextDay, { timeout: 4000 }).catch(() => {}); await sleep(600); }
   let lastTitle = '';
   let unreadable = 0;
   for (let i = 0; i < 120; i++) {
@@ -912,6 +916,75 @@ function collectDayTitles({ grid, appt, iso, pick = -1 }) {
   return out;
 }
 
+/**
+ * What SimplePractice is still sending. The heading and the grid change at once when
+ * the day changes, but the appointments arrive seconds later: a day read in between
+ * looks empty or half empty, and its visits look unbilled. → quiet(): nothing loading.
+ */
+const traffic = new WeakMap();
+// A request open this long, at an address that has never answered, is a live connection and
+// not the calendar loading. One that has answered before is always waited for.
+const timing = { liveMs: 40000 };
+function watchTraffic(page) {
+  if (!page || typeof page.on !== 'function') return null;
+  let t = traffic.get(page);
+  if (t) return t;
+  t = { open: new Map(), last: 0, live: new Set(), answered: new Set() };
+  traffic.set(page, t);
+  const path = (r) => { try { return r.url().split(/[?#]/)[0]; } catch { return ''; } };
+  page.on('request', (r) => { if (/^(xhr|fetch)$/.test(r.resourceType()) && !/^https?:\/\/(?![^/]*simplepractice\.com)/i.test(r.url())) t.open.set(r, Date.now()); });
+  const done = (r) => { if (t.open.delete(r)) t.last = Date.now(); };
+  page.on('requestfinished', (r) => { t.answered.add(path(r)); t.live.delete(path(r)); done(r); });
+  page.on('requestfailed', done);
+  t.quiet = (now = Date.now()) => {
+    for (const [r, at] of t.open) if (now - at > timing.liveMs && !t.answered.has(path(r))) t.live.add(path(r));
+    return now - t.last >= 500 && ![...t.open.keys()].some((r) => !t.live.has(path(r)));
+  };
+  return t;
+}
+
+/** In the page: the "+3 more" links on one day, which hide appointments from the list. */
+function markMoreLinks({ grid, iso, appt }) {
+  const root = document.querySelector(grid) || document;
+  for (const x of document.querySelectorAll('[data-hope-more]')) x.removeAttribute('data-hope-more');
+  const links = [...root.querySelectorAll('.fc-more-link, .fc-timegrid-more-link, .fc-daygrid-more-link')].filter((e) => {
+    const col = e.closest('[data-date]');
+    return !e.closest('.fc-popover') && (!col || !iso || (col.getAttribute('data-date') || '').slice(0, 10) === iso);
+  });
+  links.forEach((e, i) => e.setAttribute('data-hope-more', String(i)));
+  const counts = links.map((e) => Number((/\d+/.exec(e.textContent || '') || [0])[0]));
+  if (!counts.length) return [];
+  // Month view keeps the hidden ones in the page, so the list already has them.
+  const tucked = [...root.querySelectorAll(appt)].filter((e) => {
+    const col = e.closest('[data-date]');
+    return (!col || !iso || (col.getAttribute('data-date') || '').slice(0, 10) === iso) && getComputedStyle(e).visibility === 'hidden';
+  }).length;
+  return counts.every(Boolean) && tucked >= counts.reduce((a, b) => a + b, 0) ? [] : counts;
+}
+
+/** Open each "+3 more" and read what's inside. null = couldn't, so the day isn't known. */
+async function readHidden(page, counts, titles) {
+  const out = [];
+  for (let i = 0; i < counts.length; i++) {
+    await page.click(`[data-hope-more="${i}"]`, { timeout: 4000 }).catch(() => {});
+    await sleep(500);
+    const inside = await page.evaluate((appt) => {
+      const pop = document.querySelector('.fc-popover');
+      return pop ? [...pop.querySelectorAll(appt)].map((e) => (e.getAttribute('data-appt-title') || '').trim()).filter(Boolean) : null;
+    }, presets.SP.calendar.apptTitle).catch(() => null);
+    if (!inside || !counts[i] || inside.length < counts[i]) return null;
+    // The box can also repeat the ones already showing: keep only the extra ones.
+    const known = titles.map((t) => t.title);
+    const extra = inside.slice();
+    if (inside.length > counts[i]) for (const k of known) { if (extra.length === counts[i]) break; const at = extra.indexOf(k); if (at >= 0) extra.splice(at, 1); }
+    out.push(...extra.map((title) => ({ title, clinician: '' })));
+    await page.click('.fc-popover .fc-popover-close', { timeout: 2000 }).catch(() => {});
+    await sleep(200);
+    if (await page.$('.fc-popover').catch(() => null)) return null;
+  }
+  return out;
+}
+
 async function spReadDay(page, date) {
   const C = presets.SP.calendar;
   const want = date ? targetDay(date) : null;
@@ -926,8 +999,11 @@ async function spReadDay(page, date) {
     if (!r || +r.start !== +r.end || +r.start !== +want) return { ok: false, titles: [] };
   }
   let last = null, steady = 0;
-  for (let i = 0; i < 24 && steady < 2; i++) {
+  const net = watchTraffic(page);
+  for (let i = 0; i < 95 && steady < 2; i++) {
     await sleep(600);
+    // Still loading: a list that isn't changing yet proves nothing.
+    if (net && !net.quiet()) { last = null; steady = 0; continue; }
     let titles;
     try {
       titles = await page.evaluate(collectDayTitles, { grid: C.grid, appt: C.apptTitle, iso });
@@ -936,7 +1012,13 @@ async function spReadDay(page, date) {
     const sig = titles.map((t) => `${t.title}@${t.clinician}`).sort().join('\n');
     steady = sig === last ? steady + 1 : 0;
     last = sig;
-    if (steady >= 2) return { ok: true, titles };
+    if (steady >= 2) {
+      const columns = await page.evaluate(() => [...document.querySelectorAll('.fc-col-header-cell, .fc-resource')].map((e) => (e.innerText || '').trim()).filter(Boolean)).catch(() => []);
+      const more = await page.evaluate(markMoreLinks, { grid: C.grid, iso, appt: C.apptTitle }).catch(() => null);
+      if (!Array.isArray(more) || !more.length) return more ? { ok: true, titles, columns: Array.isArray(columns) ? columns : [] } : { ok: false, titles: [] };
+      const hidden = await readHidden(page, more, titles);
+      return hidden ? { ok: true, titles: [...titles, ...hidden], columns: Array.isArray(columns) ? columns : [] } : { ok: false, titles: [], hidden: true };
+    }
   }
   return { ok: false, titles: [] };
 }
@@ -1016,4 +1098,4 @@ async function spClientsOnDate(page) {
   } catch { return []; }
 }
 
-module.exports = { therapyOfEntry, readEntryTherapy, PROCEED_RE, bookAppointment, spNavigateToDate, spReadDay, readPresetService, SERVICE_CODE_RE, parseCalTitle, collectDayTitles, isoDay, spClientsOnDate, chooseOptionIndex, pickClinicianIndex, namesPerson, selectClinician, decideBilling, pickServiceOption, codeOptionIndex, serviceWords, seenLine, selectClient };
+module.exports = { timing, therapyOfEntry, readEntryTherapy, PROCEED_RE, bookAppointment, spNavigateToDate, spReadDay, readPresetService, SERVICE_CODE_RE, parseCalTitle, collectDayTitles, isoDay, spClientsOnDate, chooseOptionIndex, pickClinicianIndex, namesPerson, selectClinician, decideBilling, pickServiceOption, codeOptionIndex, serviceWords, seenLine, selectClient };

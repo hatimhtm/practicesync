@@ -86,6 +86,7 @@ async function refresh() {
   renderChartReview();
   renderNotes();
   renderUnbilled();
+  renderPatient();
   nfRefreshMatch();
   if (!draftMains.length) draftMains = (settings.mainDoctors || []).map(normMain);
   if (!draftProviders.length && providers.length) {
@@ -1340,6 +1341,121 @@ window.api.onChartStep((s) => {
 window.api.onChartResult(async () => { settings = await window.api.getSettings(); renderChartReview(); });
 window.api.onChartFinished(() => { const c = $('#crLog .live-line.cur'); if (c) c.classList.remove('cur'); });
 
+/* ----------------------------- patient check ----------------------------- */
+const PCK = { running: false, filter: 'all', picked: new Set(), at: '' };
+const PCK_KIND = {
+  both: ['In both', 'ok'], both_unseen: ['In both, not marked Seen', 'due'], missing: ['Not in SimplePractice', 'late'], sp_only: ['Only in SimplePractice', 'late'],
+  cancelled_sp: ['Cancelled, still in SimplePractice', 'late'], look: ['Check by hand', 'due'], unseen: ['Not marked Seen, not in SimplePractice', 'due'],
+  contracted: ['Contracted', 'unk'], cancelled: ['Cancelled', 'unk'],
+};
+const pckFine = (r) => r.kind === 'both' || r.kind === 'contracted' || r.kind === 'cancelled';
+function renderPatient() {
+  $('#pckNames').innerHTML = (settings.clientPayers || []).map((c) => `<option value="${escapeHtml(c.name)}"></option>`).join('');
+  const c = settings.patientCheck || null;
+  $('#pckResult').classList.toggle('hidden', !c || PCK.running);
+  if (!c) return;
+  // A new result: tick what's missing, except a visit that may just be on the wrong day.
+  if (PCK.at !== c.at) { PCK.at = c.at; PCK.picked = new Set(c.rows.filter((r) => r.kind === 'missing' && !r.movedTo && !r.doubt && !c.emptyDays.includes(r.date)).map((r) => r.id)); }
+  const n = (...k) => k.reduce((s, x) => s + (c.counts[x] || 0), 0);
+  const fix = c.rows.filter((r) => !pckFine(r)).length;
+  const holes = c.unreadPf.length || c.unreadSp.length;
+  $('#pckWho').textContent = c.patientName;
+  $('#pckWhen').textContent = `${c.start} to ${c.end} · both websites read ${fmtTime(c.readAt || c.at)}`;
+  const stat = (v, label, bad) => `<div class="pck-stat${bad && v ? ' bad' : ''}"><b>${v}</b>${label}</div>`;
+  $('#pckStats').innerHTML = stat(c.pfVisits, 'visits in Practice Fusion') + stat(c.spVisits, 'appointments in SimplePractice') + stat(n('missing'), 'not in SimplePractice', true) + stat(n('sp_only', 'cancelled_sp'), 'extra in SimplePractice', true);
+  $('#pckVerdict').textContent = !c.rows.length ? (holes ? 'Nothing found on the days that could be read.' : 'No visits with this name in either one.')
+    : fix ? `${fix} difference${fix === 1 ? '' : 's'} to look at.` : holes ? 'Everything matches on the days that could be read.' : 'Everything matches.';
+  const warn = [];
+  if (c.similar && c.similar.length) warn.push(`<b>Similar names in these days:</b> ${c.similar.map((s) => `<button class="nf-chip" data-name="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join(' ')}`);
+  if (c.unreadPf.length) warn.push(`<b>Not checked:</b> Practice Fusion wouldn't open on ${c.unreadPf.join(', ')}. Press Read again.`);
+  if (c.unreadSp.length) warn.push(`<b>Not checked:</b> the SimplePractice calendar couldn't be read on ${c.unreadSp.join(', ')}. Press Read again.`);
+  if (c.emptyDays.length) warn.push(`<b>SimplePractice showed no appointments for anyone on ${c.emptyDays.join(', ')}.</b> Look at the calendar there before adding a visit on ${c.emptyDays.length === 1 ? 'that day' : 'those days'}.`);
+  $('#pckWarn').innerHTML = warn.map((w) => `<div>${w}</div>`).join('');
+  $('#pckWarn').classList.toggle('hidden', !warn.length);
+  $$('#pckWarn [data-name]').forEach((b) => b.addEventListener('click', () => { $('#pckName').value = b.dataset.name; pckRun(false, c); }));
+
+  $('#pckCard').classList.toggle('hidden', !c.rows.length);
+  $$('#pckFilter button').forEach((b) => { b.classList.toggle('active', b.dataset.f === PCK.filter); b.textContent = b.dataset.f === 'fix' ? `Differences (${fix})` : `All (${c.rows.length})`; });
+  const day = (mdy) => new Date(mdy).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const shown = c.rows.filter((r) => PCK.filter === 'all' || !pckFine(r));
+  $('#pckRows').innerHTML = shown.map((r) => {
+    const [label, tone] = PCK_KIND[r.kind] || PCK_KIND.look;
+    const can = r.kind === 'missing' && r.id;
+    const pf = r.pf ? `<b>${escapeHtml(r.pf.therapist || 'No therapist')}</b>${r.discipline ? ` (${escapeHtml(r.discipline)})` : ''}<div class="uv-sub">${[r.pf.time, r.pf.status, r.lateCancel && 'late cancel (CX<24)'].filter(Boolean).map(escapeHtml).join(' · ')}</div>` : '<span class="pck-none">No visit</span>';
+    const sp = r.sp ? `<b>${escapeHtml(r.sp.title)}</b>${r.sp.clinician ? `<div class="uv-sub">under ${escapeHtml(r.sp.clinician)}</div>` : ''}` : '<span class="pck-none">No appointment</span>';
+    const tag = can ? 'label' : 'div';
+    return `<${tag} class="pck-row">${can ? `<input type="checkbox" data-id="${escapeHtml(r.id)}" ${PCK.picked.has(r.id) ? 'checked' : ''} aria-label="Pick this visit" />` : '<span></span>'}<span class="nf-when">${escapeHtml(day(r.date))}</span><div>${pf}</div><div>${sp}</div><span class="nf-badge ${tone}">${label}</span>${r.note ? `<div class="pck-note">${escapeHtml(r.note)}</div>` : ''}</${tag}>`;
+  }).join('') || '<div class="client-empty"><strong>No differences</strong><span>Every visit matches.</span></div>';
+  $$('#pckRows input').forEach((b) => b.addEventListener('change', () => { if (b.checked) PCK.picked.add(b.dataset.id); else PCK.picked.delete(b.dataset.id); pckButtons(); }));
+  pckButtons();
+}
+function pckButtons() {
+  const c = settings.patientCheck;
+  const missing = ((c && c.rows) || []).filter((r) => r.kind === 'missing' && r.id).length;
+  $('#pckSend').classList.toggle('hidden', !missing);
+  $('#pckSend').disabled = !PCK.picked.size;
+  $('#pckSend').textContent = PCK.picked.size ? `Send ${PCK.picked.size} to Unbilled Visits` : 'Send to Unbilled Visits';
+}
+$$('#pckFilter button').forEach((b) => b.addEventListener('click', () => { PCK.filter = b.dataset.f; renderPatient(); }));
+function pckNote() {
+  const a = $('#pckFrom').value, b = $('#pckTo').value;
+  const days = a && b ? Math.round((new Date(b) - new Date(a)) / 86400000) + 1 : 0;
+  $('#pckNote').textContent = days > 92 ? 'Pick up to 92 days.' : days > 0 ? `The first check reads ${days === 1 ? 'this day' : `these ${days} days`} in both websites, so a long period takes a few minutes. For the next hour, other names in the same days come up without reading again.` : 'Pick a start date on or before the end date.';
+  $('#pckBtn').disabled = PCK.running || days <= 0 || days > 92;
+}
+function pckPreset(p) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  let a = new Date(t), b = new Date(t);
+  if (p === '30' || p === '90') a.setDate(t.getDate() - Number(p) + 1);
+  if (p === 'month') a.setDate(1);
+  if (p === 'last') { a = new Date(t.getFullYear(), t.getMonth() - 1, 1); b = new Date(t.getFullYear(), t.getMonth(), 0); }
+  $('#pckFrom').value = isoDay(a); $('#pckTo').value = isoDay(b);
+  $$('#pckPresets button').forEach((x) => x.classList.toggle('active', x.dataset.p === p));
+  pckNote();
+}
+$$('#pckPresets button').forEach((b) => b.addEventListener('click', () => pckPreset(b.dataset.p)));
+['#pckFrom', '#pckTo'].forEach((id) => $(id).addEventListener('change', () => { $$('#pckPresets button').forEach((x) => x.classList.remove('active')); pckNote(); }));
+window.api.onPatientStep((s) => {
+  if (s.reset) $('#pckLog').innerHTML = '';
+  $('#pckPhase').textContent = String(s.text).trim();
+  const line = document.createElement('div');
+  line.textContent = `${new Date(s.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}  ${s.text}`;
+  $('#pckLog').appendChild(line);
+  $('#pckLog').scrollTop = $('#pckLog').scrollHeight;
+});
+/** `same`: the period of the result on screen (Read again, a similar name). */
+async function pckRun(fresh, same) {
+  if (PCK.running) return;
+  const name = $('#pckName').value.trim();
+  if (!name) { toast('Type the patient\'s name.'); $('#pckName').focus(); return; }
+  PCK.running = true;
+  $('#pckBtn').textContent = 'Checking…'; $('#pckPhase').textContent = 'Starting…';
+  $('#pckLive').classList.remove('hidden'); $('#pckResult').classList.add('hidden');
+  pckNote();
+  let r;
+  try { r = await window.api.patientCheck({ name, fresh, start: same ? same.start : isoToMDY($('#pckFrom').value), end: same ? same.end : isoToMDY($('#pckTo').value) }); }
+  catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+  PCK.running = false;
+  $('#pckBtn').textContent = 'Check visits';
+  $('#pckLive').classList.add('hidden');
+  if (r && r.ok) PCK.filter = 'all';
+  await refresh();
+  pckNote();
+  if (!r || !r.ok) toast((r && r.error) || 'It stopped before finishing.');
+}
+$('#pckBtn').addEventListener('click', () => pckRun(false));
+$('#pckName').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('#pckBtn').disabled) pckRun(false); });
+$('#pckAgain').addEventListener('click', () => { const c = settings.patientCheck; $('#pckName').value = c.patientName; pckRun(true, c); });
+$('#pckSend').addEventListener('click', async () => {
+  const r = await window.api.patientToUnbilled([...PCK.picked]);
+  if (!r || !r.ok) { toast((r && r.error) || 'That didn\'t work. Run the check again.'); return; }
+  settings = await window.api.getSettings();
+  UV.at = settings.unbilled.at; UV.picked = new Set(r.ids); // only these are ticked there
+  renderUnbilled();
+  $('.nav-item[data-view="unbilled"]').click();
+  toast(`${r.ids.length} visit${r.ids.length === 1 ? '' : 's'} on the list. Check ${r.ids.length === 1 ? 'it' : 'them'}, then press Add to SimplePractice.`);
+});
+
 /* ---------------------------- unbilled visits ---------------------------- */
 const UV = { running: '', picked: new Set(), at: '' };
 const uvOpen = (r) => r.status === 'missing' || r.status === 'failed';
@@ -1351,7 +1467,7 @@ function renderUnbilled() {
   const rows = every.filter((r) => r.status !== 'removed');
   const open = rows.filter(uvOpen);
   // A new check: everything ticked, except days where SimplePractice showed nothing at all.
-  if (u && UV.at !== u.at) { UV.at = u.at; UV.picked = new Set(rows.filter((r) => r.status === 'missing' && !u.emptyDays.includes(r.date)).map((r) => r.id)); }
+  if (u && UV.at !== u.at) { UV.at = u.at; UV.picked = new Set(rows.filter((r) => r.status === 'missing' && (r.manual || (u.reader && !r.doubt && !u.emptyDays.includes(r.date) && !(u.doubtDays || []).includes(r.date)))).map((r) => r.id)); }
   UV.picked = new Set(open.filter((r) => UV.picked.has(r.id)).map((r) => r.id));
   $('#unbilledBadge').textContent = String(open.length);
   $('#unbilledBadge').classList.toggle('hidden', !open.length);
@@ -1363,6 +1479,10 @@ function renderUnbilled() {
       : `${u.start}${u.end !== u.start ? ` to ${u.end}` : ''} · ${u.checked} visits checked, ${u.billed} already in SimplePractice${added ? `, ${added} added` : ''}${u.look.length ? `, ${u.look.length} to check by hand` : ''} · ${fmtTime(u.at)}`;
   }
   const warn = [];
+  if (u && !u.reader && open.some((r) => !r.manual)) warn.push('<b>This list is from an older version that could miss appointments already in SimplePractice.</b> Press Find unbilled visits to check again before adding anything.');
+  const doubt = ((u && u.doubtDays) || []).filter((d) => !u.emptyDays.includes(d) && open.some((r) => r.date === d));
+  if (doubt.length) warn.push(`<b>Most visits look missing on ${doubt.join(', ')}, so they aren't ticked.</b> Compare a few with the SimplePractice calendar first.`);
+  if (u && u.noColumns && open.length) warn.push('The app couldn\'t see whose calendars were showing in SimplePractice. Make sure every team member is selected on the calendar there, or their appointments look missing.');
   if (u && u.unreadDays.length) warn.push(`<b>Not checked:</b> Practice Fusion wouldn't open on ${u.unreadDays.join(', ')}. Run those days again.`);
   if (u && u.emptyDays.length) warn.push(`<b>SimplePractice showed no appointments at all on ${u.emptyDays.join(', ')}.</b> Look at the calendar there before adding these; they aren't ticked.`);
   $('#uvWarn').innerHTML = warn.map((w) => `<div>${w}</div>`).join('');
@@ -1372,8 +1492,9 @@ function renderUnbilled() {
   const shown = rows.filter((r) => !q || `${r.patientName} ${r.therapist}`.toLowerCase().includes(q));
   const badge = { added: '<span class="nf-badge ok">Added</span>', already: '<span class="nf-badge unk">Already there</span>', failed: '<span class="nf-badge late">Not added</span>', missing: '' };
   let day = '';
+  const sp = (date) => { const d = ((u && u.days) || []).find((x) => x.date === date); return d && d.sp != null ? `<span class="uv-count">${d.visits} visits in Practice Fusion · ${d.sp} appointment${d.sp === 1 ? '' : 's'} seen in SimplePractice</span>` : ''; };
   $('#uvList').innerHTML = shown.map((r) => {
-    const head = r.date !== day ? `<div class="cr-group-head">${escapeHtml(uvDay(r.date))}</div>` : '';
+    const head = r.date !== day ? `<div class="cr-group-head">${escapeHtml(uvDay(r.date))}${sp(r.date)}</div>` : '';
     day = r.date;
     const tag = uvOpen(r) ? 'label' : 'div';
     return `${head}<${tag} class="uv-row">${uvOpen(r) ? `<input type="checkbox" data-id="${escapeHtml(r.id)}" ${UV.picked.has(r.id) ? 'checked' : ''} ${UV.running ? 'disabled' : ''} />` : '<span></span>'}
@@ -1738,6 +1859,7 @@ $$('#nfPresets button').forEach((b) => b.addEventListener('click', () => nfPrese
 ['#nfFrom', '#nfTo'].forEach((id) => $(id).addEventListener('change', () => { $$('#nfPresets button').forEach((x) => x.classList.remove('active')); nfRangeNote(); }));
 nfPreset('today');
 uvPreset('7');
+pckPreset('30');
 $('#nfRunBtn').addEventListener('click', async () => {
   if (NF.running) return;
   NF.running = true;

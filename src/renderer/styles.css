@@ -779,3 +779,32 @@ label.uv-row:hover { background: var(--bg); }
 .uv-side { font-size: 12px; padding: 3px 10px; white-space: nowrap; }
 #uvListCard, #uvLiveCard { margin-bottom: 16px; }
 .uv-row + .cr-group-head { margin-top: 14px; }
+
+/* Patient check */
+.pck-search, .pck-head, #pckLive { margin-bottom: 16px; }
+.pck-bar { display: flex; gap: 10px; margin-bottom: 14px; }
+.pck-bar input { flex: 1 1 auto; min-width: 0; font-size: 15px; }
+.pck-title { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.pck-name { font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
+.pck-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0 12px; }
+.pck-stat { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.35; }
+.pck-stat b { display: block; font-size: 22px; line-height: 1.2; color: var(--text); font-variant-numeric: tabular-nums; }
+.pck-stat.bad b { color: var(--bad); }
+.pck-verdict { font-size: 13.5px; font-weight: 600; }
+.pck-gap { flex: 1; }
+.pck-row { display: grid; grid-template-columns: 18px 84px minmax(0, 1fr) minmax(0, 1fr) 128px; gap: 12px; align-items: start; padding: 10px 6px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.45; }
+.pck-cols { border-top: 0; padding-bottom: 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.pck-row > div { min-width: 0; overflow-wrap: anywhere; }
+.pck-row .nf-badge { white-space: normal; border-radius: 10px; justify-self: start; }
+.pck-none { color: var(--muted); }
+.pck-note { grid-column: 3 / -1; font-size: 12px; color: var(--muted); margin-top: -6px; }
+label.pck-row { cursor: pointer; }
+@media (max-width: 860px) {
+  .pck-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pck-row { grid-template-columns: 18px 58px minmax(0, 1fr) minmax(0, 1fr); }
+  .pck-row .nf-badge { grid-column: 3 / -1; }
+  .pck-cols span:last-child { display: none; }
+}
+#pckFilter { margin: 0; }
+#pckCard .uv-tools { align-items: center; }
+.uv-count { font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 10px; }
