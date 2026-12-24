@@ -48,11 +48,13 @@ function escapeHtml(s) {
 }
 const SCHEDULE_LABEL = { off: 'Off', '6h': 'Every 6 hours', daily: 'Daily' };
 
+const draftOf = (p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: p.privateOnly ? 'Private' : formatCodes(p.codes), privateService: p.privateService || '' });
+
 /* ------------------------------ load state ------------------------------ */
 async function refresh() {
   settings = await window.api.getSettings();
   if (typeof refreshCreds === 'function') refreshCreds();
-  const providers = settings.providers || [];
+  const providers = (settings.providers || []).filter((p) => !p.inactive);
 
   // Version (so a screenshot always shows which build is running)
   if ($('#appVersion')) $('#appVersion').textContent = 'v' + (settings.appVersion || '?');
@@ -86,8 +88,9 @@ async function refresh() {
   nfRefreshMatch();
   if (!draftMains.length) draftMains = (settings.mainDoctors || []).map(normMain);
   if (!draftProviders.length && providers.length) {
-    draftProviders = providers.map((p) => ({ name: p.name, discipline: p.discipline || '', mainDoctor: p.mainDoctor, codes: p.privateOnly ? 'Private' : formatCodes(p.codes), privateService: p.privateService || '' }));
+    draftProviders = providers.map(draftOf);
   }
+  renderInactive();
   renderSingleBilling();
   renderMains();
   renderProviders();
@@ -224,6 +227,23 @@ function renderProviders() {
   $$('.prov-del').forEach((el) => el.addEventListener('click', () => { draftProviders.splice(+el.dataset.i, 1); renderProviders(); }));
 }
 
+// People who left: hidden from the grid, kept for their old visits.
+function renderInactive() {
+  const gone = (settings.providers || []).filter((p) => p.inactive).sort((a, b) => a.name.localeCompare(b.name));
+  $('#inactiveBox').classList.toggle('hidden', !gone.length);
+  $('#inactiveCount').textContent = `${gone.length} inactive (hidden)`;
+  $('#inactiveList').innerHTML = gone.map((p) => `<button class="nf-chip" data-back="${escapeHtml(p.name)}">Bring back ${escapeHtml(p.name)}</button>`).join('');
+  $$('#inactiveList [data-back]').forEach((b) => b.addEventListener('click', () => markInactive([b.dataset.back], false)));
+}
+async function markInactive(names, inactive) {
+  const r = await window.api.setInactive(names, inactive);
+  // Only these rows change in the grid; edits not saved yet on other rows stay.
+  if (inactive) draftProviders = draftProviders.filter((d) => !r.changed.includes(d.name));
+  settings = await window.api.getSettings();
+  if (!inactive) draftProviders.push(...(settings.providers || []).filter((p) => r.changed.includes(p.name)).map(draftOf));
+  await refresh();
+  toast(inactive ? `${r.changed.length} taken out of Doctors & Codes.` : `${r.changed.join(', ')} is back on Doctors & Codes.`);
+}
 $('#addDoctorBtn').addEventListener('click', () => { draftProviders.push({ name: '', discipline: '', mainDoctor: '', codes: '', privateService: '' }); renderProviders(); });
 
 
@@ -1428,10 +1448,15 @@ function renderNotes() {
   const nOn = staff.filter((p) => p.enabled !== false).length;
   $('#nfEmailCount').textContent = staff.length ? `${staff.length} staff · ${nOn} switched on · ${staff.filter((p) => !nfEmailOk(p.email || '')).length} without an email` : 'No staff yet — use Upload Excel sheet, Paste a list, or Add staff.';
   // Roster therapists who aren't on the list: their reminders have nowhere to go.
-  const notOnList = nfTherapistNames().filter((n) => !nfMatch(n).found && !nfMatch(n).ambiguous);
+  const gone = new Set((settings.providers || []).filter((p) => p.inactive).map((p) => p.name));
+  const notOnList = nfTherapistNames().filter((n) => !nfMatch(n).found && !nfMatch(n).ambiguous && !gone.has(n));
+  const onRoster = notOnList.filter((n) => (settings.providers || []).some((p) => p.name === n));
   const notIn = $('#nfNotIn');
   notIn.classList.toggle('hidden', !notOnList.length || !NF.match);
-  notIn.innerHTML = notOnList.length ? `<b>${notOnList.length} therapist${notOnList.length === 1 ? '' : 's'} from Doctors &amp; Codes ${notOnList.length === 1 ? 'isn\'t' : 'aren\'t'} on the staff list</b> (no reminders for ${notOnList.length === 1 ? 'them' : 'these'} until added): ${notOnList.map((n) => `<button class="nf-chip" data-add="${escapeHtml(n)}">+ ${escapeHtml(n)}</button>`).join(' ')}` : '';
+  notIn.innerHTML = notOnList.length ? `<b>${notOnList.length} therapist${notOnList.length === 1 ? '' : 's'} from Doctors &amp; Codes ${notOnList.length === 1 ? 'isn\'t' : 'aren\'t'} on the staff list</b> (no reminders for ${notOnList.length === 1 ? 'them' : 'these'} until added): ${notOnList.map((n) => `<button class="nf-chip" data-add="${escapeHtml(n)}">+ ${escapeHtml(n)}</button>`).join(' ')}${onRoster.length ? `<div class="nf-notin-act"><button class="btn" id="nfNotInOut">${onRoster.length === 1 ? 'Take out of Doctors &amp; Codes' : `Take all ${onRoster.length} out of Doctors &amp; Codes`}</button><span class="muted">for people who no longer work here</span></div>` : ''}` : '';
+  if ($('#nfNotInOut')) $('#nfNotInOut').addEventListener('click', () => {
+    if (confirm(`Take ${onRoster.length === 1 ? 'this person' : `these ${onRoster.length} people`} out of Doctors & Codes?\n\n${onRoster.join(', ')}\n\nYou can bring anyone back at the bottom of that page.`)) markInactive(onRoster, true);
+  });
   $$('#nfNotIn [data-add]').forEach((c) => c.addEventListener('click', () => { $('#nfAddPanel').classList.remove('hidden'); $('#nfAddName').value = c.dataset.add; $('#nfAddEmail').focus(); }));
   if (!$('#nfEmailList').contains(document.activeElement)) {
     const rows = staff.filter((p) => !q || `${p.name} ${p.role} ${p.email}`.toLowerCase().includes(q));

@@ -163,6 +163,11 @@
             <div>Doctor</div><div>Discipline</div><div>Main doctor</div><div>Standard codes (backup)</div><div>Private-pay service</div><div></div>
           </div>
           <div id="providerList"></div>
+          <details class="roster-inactive hidden" id="inactiveBox">
+            <summary id="inactiveCount"></summary>
+            <p class="muted nf-help">These people no longer work here. Their codes are kept, so an old visit still gets the right ones. Click a name to bring them back.</p>
+            <div id="inactiveList"></div>
+          </details>
           <div class="row" style="margin-top:10px">
             <button class="btn" id="addDoctorBtn">+ Add a doctor</button>
             <button class="btn" id="loadRosterBtn">Load full roster</button>

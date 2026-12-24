@@ -87,7 +87,7 @@ function formatCodes(codes) {
  *  `discipline` (PT/OT/SLP/…) is a free-text label the user can see and edit; it
  *  doesn't affect booking (the modifier comes from the big doctor), but it keeps
  *  the roster readable and matches how the practice organizes its therapists. */
-function makeProvider({ name, mainDoctor, codes, discipline, privateService, privateOnly }) {
+function makeProvider({ name, mainDoctor, codes, discipline, privateService, privateOnly, inactive }) {
   return {
     name: String(name || '').trim(),
     mainDoctor: String(mainDoctor || '').trim(),
@@ -99,7 +99,31 @@ function makeProvider({ name, mainDoctor, codes, discipline, privateService, pri
     // The SimplePractice service this therapist's PRIVATE-PAY visits get
     // ("Massage", "Personal Training"). Blank = keep the client's preset service.
     privateService: String(privateService || '').trim(),
+    // No longer works here: hidden from Doctors & Codes, but still recognized. Deleting
+    // them instead would let their visits match someone with a similar name
+    // ("Nicole Nelson" → "Nicole Lee-Williams") and take that person's codes.
+    ...(inactive ? { inactive: true } : {}),
   };
+}
+
+/** Mark the named therapists inactive (or active again). A main doctor is never hidden. */
+function setInactive(providers, names, inactive, mainDoctors = []) {
+  const has = (list, n) => (list || []).some((x) => sameName(typeof x === 'string' ? x : x.name, n));
+  const changed = [];
+  const out = (providers || []).map((p) => {
+    if (!has(names, p.name) || !!p.inactive === !!inactive || (inactive && has(mainDoctors, p.name))) return p;
+    changed.push(p.name);
+    const next = { ...p };
+    if (inactive) next.inactive = true; else delete next.inactive;
+    return next;
+  });
+  return { providers: out, changed };
+}
+
+/** The Doctors & Codes page saves only the people it shows: put the hidden inactive
+ *  ones back. Someone typed in again there is active again. */
+function withInactive(shown, current) {
+  return [...shown, ...(current || []).filter((p) => p.inactive && !shown.some((s) => sameName(s.name, p.name)))];
 }
 
 /** The private-pay service a discipline clearly means, for the roster's blanks:
@@ -720,6 +744,8 @@ function mergeRoster(current, sheet = DEMO_PROVIDERS) {
 }
 
 module.exports = {
+  setInactive,
+  withInactive,
   applyCodeSheet,
   CODE_SHEET,
   CODE_SHEET_VERSION,

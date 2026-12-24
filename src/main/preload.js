@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   detectEngines: () => ipcRenderer.invoke('ai:detect'),
   parseRoster: (text) => ipcRenderer.invoke('roster:parse', { text }),
   saveRoster: (data) => ipcRenderer.invoke('roster:save', data),
+  setInactive: (names, inactive) => ipcRenderer.invoke('roster:inactive', { names, inactive }),
   loadDemo: () => ipcRenderer.invoke('demo:load'),
   runSync: (opts) => ipcRenderer.invoke('run:sync', opts),
   runNow: () => ipcRenderer.invoke('run:now'),

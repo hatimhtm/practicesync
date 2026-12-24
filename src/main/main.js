@@ -17,7 +17,7 @@ if (process.env.PS_DATA_DIR) app.setPath('userData', process.env.PS_DATA_DIR);
 const store = require('./store');
 const { runSync } = require('./automation');
 const { parseRoster, appleIntelligenceAvailable, detectEngines, appleHelperPath } = require('./ai');
-const { DEMO_MAIN_DOCTORS, DEMO_PROVIDERS, UNIT_CODES, OLD_SPEECH_CODES, parseCodes, formatCodes, makeProvider, makeMainDoctor, ROSTER_VERSION, CODE_SHEET_VERSION, applyCodeSheet, mergeRoster, normalizeName, seedPrivateServices, clientFor } = require('./model');
+const { DEMO_MAIN_DOCTORS, DEMO_PROVIDERS, UNIT_CODES, OLD_SPEECH_CODES, parseCodes, formatCodes, makeProvider, setInactive, withInactive, makeMainDoctor, ROSTER_VERSION, CODE_SHEET_VERSION, applyCodeSheet, mergeRoster, normalizeName, seedPrivateServices, clientFor } = require('./model');
 const liveEngine = require('./liveEngine');
 const { teach, runSiteDemo } = liveEngine;
 const { runFullSync, readPfSchedule, expandDates, pfNavigateToDate, waitForDayRows, PROBLEM, REMINDER } = require('./sync');
@@ -675,7 +675,7 @@ function registerIpc() {
     return store.save({
       // Normalize through the model so codes (text) become structured {code,units,modifiers}.
       mainDoctors: Array.isArray(mainDoctors) ? mainDoctors.map(makeMainDoctor) : cur.mainDoctors,
-      providers: Array.isArray(providers) ? providers.map(makeProvider) : cur.providers,
+      providers: Array.isArray(providers) ? withInactive(providers.map(makeProvider), cur.providers) : cur.providers,
       rosterText: typeof rosterText === 'string' ? rosterText : cur.rosterText,
     });
   });
@@ -683,7 +683,17 @@ function registerIpc() {
   // Pre-fill the doctor roster from our records so the user can review + save
   // it instead of retyping (it's their real roster, not patient data).
   ipcMain.handle('demo:load', () => {
-    return store.save({ mainDoctors: DEMO_MAIN_DOCTORS, providers: DEMO_PROVIDERS });
+    const cur = store.load().providers || [];
+    const gone = cur.filter((p) => p.inactive);
+    const full = setInactive(DEMO_PROVIDERS, gone.map((p) => p.name), true).providers;
+    return store.save({ mainDoctors: DEMO_MAIN_DOCTORS, providers: withInactive(full, gone) });
+  });
+  // People who left: hidden from Doctors & Codes, or brought back.
+  ipcMain.handle('roster:inactive', (_e, { names, inactive }) => {
+    const cur = store.load();
+    const r = setInactive(cur.providers, names || [], !!inactive, cur.mainDoctors);
+    store.save({ providers: r.providers });
+    return { ok: true, changed: r.changed };
   });
 
   // "Test drive": read rows from a real page and type them into the bundled
